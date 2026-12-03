@@ -99,7 +99,19 @@ class PublishingPipeline:
                 GeneratedPost.status != "REJECTED"
             )
             past_posts_res = await session.execute(past_posts_stmt)
-            historical_titles = [t for t in past_posts_res.scalars().all() if t]
+            past_post_titles = [t for t in past_posts_res.scalars().all() if t]
+
+            past_source_titles_stmt = (
+                select(ResearchArticle.title)
+                .join(GeneratedPost, ResearchArticle.run_id == GeneratedPost.run_id)
+                .where(
+                    ResearchArticle.site_id == site_id,
+                    GeneratedPost.status != "REJECTED"
+                )
+            )
+            past_source_res = await session.execute(past_source_titles_stmt)
+            past_source_titles = [t for t in past_source_res.scalars().all() if t]
+            historical_titles = past_post_titles + past_source_titles
 
             # 4. Research Phase (Filtering all previously covered URLs and stories)
             log_step("RESEARCH", f"Searching recent news using provider '{settings.SEARCH_PROVIDER}' (Lookback: {topic.lookback_days} days)...")
@@ -193,6 +205,35 @@ class PublishingPipeline:
                 session, candidate_urls, candidate_titles, site_id=site_id
             )
 
+            # If pre-dedup flagged an overlap and fresh search is enabled, try sub-niche queries for a genuinely new story
+            if is_dup and force_fresh_search:
+                log_step("PRE_DEDUP_REFRESH", f"Initial story overlapped ({dup_reason}). Searching fresh sub-niche stories...", "info")
+                extra_niches = (
+                    [f"{topic.name} employer survey report", f"{topic.name} workplace leadership case study"]
+                    if is_hr_site
+                    else [f"{topic.name} multicenter outcomes study", f"{topic.name} diagnostic precision clinical report"]
+                )
+                for niche in extra_niches:
+                    fresh_articles = await self.research_engine.execute_research(
+                        topic_name=topic.name,
+                        keywords=[niche],
+                        lookback_days=topic.lookback_days,
+                        domain_whitelist=topic.domain_whitelist,
+                        domain_blocklist=topic.domain_blocklist,
+                        max_articles=4,
+                        excluded_url_hashes=historical_url_hashes,
+                        excluded_titles=historical_titles + candidate_titles
+                    )
+                    if fresh_articles:
+                        f_dup, f_reason = await self.dedup_engine.check_pre_generation_duplicate(
+                            session, [a["url"] for a in fresh_articles], [a["title"] for a in fresh_articles], site_id=site_id
+                        )
+                        if not f_dup:
+                            research_articles = fresh_articles
+                            is_dup, dup_reason = False, None
+                            log_step("PRE_DEDUP_RESOLVED", f"Found fresh unvisited stories under sub-niche '{niche}'.")
+                            break
+
             if is_dup and not force_fresh_search:
                 log_step("PRE_DEDUP_STOP", f"Pre-generation deduplication detected: {dup_reason}. Run halted to avoid duplicate.", "warning")
                 run_log.status = "DUPLICATE_STOPPED"
@@ -214,12 +255,15 @@ class PublishingPipeline:
                 else:
                     re_angle_directive = "This story has had prior coverage. You MUST adopt a fresh, distinct clinical perspective focusing on patient accessibility, health economics, and ongoing longitudinal safety questions."
 
+            base_angle_seed = len(past_post_titles)
             draft_data = await self.generator.generate_draft(
                 topic_name=topic.name,
                 research_articles=research_articles,
                 rules=rules,
                 deviation_angle_instruction=re_angle_directive,
-                site_name=site_name
+                site_name=site_name,
+                avoid_titles=past_post_titles[-15:],
+                angle_seed=base_angle_seed
             )
             log_step("AI_GENERATED", f"Draft generated: '{draft_data.get('title')}' ({len(draft_data.get('body_html', '').split())} words)")
 
@@ -237,33 +281,49 @@ class PublishingPipeline:
             matched_id = similarity_result["matched_post_id"]
 
             if similarity_result["is_duplicate"]:
-                log_step("SIMILARITY_WARNING", f"Draft similarity score is {sim_score*100:.1f}%, exceeding threshold {settings.DEDUP_SIMILARITY_THRESHOLD*100:.0f}%. Regenerating with forced angle shift...", "warning")
-                # Attempt regeneration with explicit pivot directive
-                if is_hr_site:
-                    pivot_prompt = f"CRITICAL DEDUPLICATION OVERRIDE: Previous draft had {sim_score*100:.1f}% similarity to existing post #{matched_id}. Re-frame entirely: focus strictly on organizational agility, modern leadership execution, and operational talent metrics."
-                else:
-                    pivot_prompt = f"CRITICAL DEDUPLICATION OVERRIDE: Previous draft had {sim_score*100:.1f}% similarity to existing post #{matched_id}. Re-frame entirely: focus strictly on cellular mechanisms, biomarker efficacy, and clinician practical adoption."
-                draft_data = await self.generator.generate_draft(
-                    topic_name=topic.name,
-                    research_articles=research_articles,
-                    rules=rules,
-                    deviation_angle_instruction=pivot_prompt,
-                    site_name=site_name
-                )
-                # Re-evaluate similarity
-                second_sim = await self.dedup_engine.check_post_generation_similarity(
-                    session,
-                    draft_data.get("body_html", ""),
-                    threshold=settings.DEDUP_SIMILARITY_THRESHOLD,
-                    site_id=site_id
-                )
-                sim_score = second_sim["max_score"]
-                sim_status = "RE_ANGLED" if not second_sim["is_duplicate"] else "EXCEEDED_THRESHOLD"
+                log_step("SIMILARITY_WARNING", f"Draft similarity score is {sim_score*100:.1f}%, exceeding threshold {settings.DEDUP_SIMILARITY_THRESHOLD*100:.0f}%. Regenerating with rotated source and angle...", "warning")
+                for attempt in range(1, 3):
+                    rotated_articles = (
+                        research_articles[attempt % len(research_articles):] + research_articles[:attempt % len(research_articles)]
+                        if len(research_articles) > 1
+                        else research_articles
+                    )
+                    if is_hr_site:
+                        pivot_prompt = (
+                            f"CRITICAL DEDUPLICATION OVERRIDE (Pass {attempt}): Previous draft had {sim_score*100:.1f}% similarity to post #{matched_id}. "
+                            "Use completely different wording, subheadings, and framing: focus on leadership execution, legal governance, and operational talent metrics."
+                        )
+                    else:
+                        pivot_prompt = (
+                            f"CRITICAL DEDUPLICATION OVERRIDE (Pass {attempt}): Previous draft had {sim_score*100:.1f}% similarity to post #{matched_id}. "
+                            "Use completely different wording, subheadings, and framing: focus on biological mechanisms, diagnostic workflows, and real-world care delivery."
+                        )
+                    draft_data = await self.generator.generate_draft(
+                        topic_name=topic.name,
+                        research_articles=rotated_articles,
+                        rules=rules,
+                        deviation_angle_instruction=pivot_prompt,
+                        site_name=site_name,
+                        avoid_titles=(past_post_titles + [draft_data.get("title", "")])[-15:],
+                        angle_seed=base_angle_seed + attempt * 3
+                    )
+                    retry_sim = await self.dedup_engine.check_post_generation_similarity(
+                        session,
+                        draft_data.get("body_html", ""),
+                        threshold=settings.DEDUP_SIMILARITY_THRESHOLD,
+                        site_id=site_id
+                    )
+                    sim_score = retry_sim["max_score"]
+                    matched_id = retry_sim["matched_post_id"]
+                    sim_status = "RE_ANGLED" if not retry_sim["is_duplicate"] else "EXCEEDED_THRESHOLD"
+                    if not retry_sim["is_duplicate"]:
+                        break
                 log_step("RE_ANGLED", f"Regenerated draft similarity: {sim_score*100:.1f}% (Status: {sim_status})")
             else:
                 log_step("SIMILARITY_PASSED", f"Draft uniqueness confirmed: Max historical similarity on '{site_name}' is {sim_score*100:.1f}% (Threshold: {settings.DEDUP_SIMILARITY_THRESHOLD*100:.0f}%).")
 
             # 8. Yoast SEO Compliance Channel & Self-Healing Auto-Fix
+            draft_data["is_hr"] = is_hr_site
             log_step("YOAST_SEO_AUDIT", "Running draft through Yoast SEO 28.4 compliance channel (SEO & Readability)...")
             initial_yoast = self.yoast_optimizer.analyze_full_post(draft_data)
             log_step("YOAST_AUDIT_SCORES", f"Initial Yoast Scores: SEO {initial_yoast['seo_score']}/100, Readability {initial_yoast['readability_score']}/100.")

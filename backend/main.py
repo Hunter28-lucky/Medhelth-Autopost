@@ -1086,42 +1086,100 @@ async def review_draft_action(
         return {"success": True, "message": f"Draft #{post_id} deleted successfully."}
 
     elif act == "regenerate":
-        # Load topic and rules
+        # Load topic, site, and site-scoped rules
+        site_id = post.site_id or 1
+        site = await db.get(ManagedSite, site_id)
+        site_name = site.name if site else "MedHealth Times"
         topic = await db.get(Topic, post.topic_id) if post.topic_id else None
-        rule_res = await db.execute(select(ContentRule).where(ContentRule.is_active == True))
-        rules = rule_res.scalars().first() or ContentRule()
+
+        rule_res = await db.execute(
+            select(ContentRule).where(ContentRule.site_id == site_id, ContentRule.is_active == True)
+        )
+        rules = rule_res.scalars().first()
+        if not rules:
+            fallback_res = await db.execute(select(ContentRule).where(ContentRule.is_active == True))
+            rules = fallback_res.scalars().first() or ContentRule(site_id=site_id)
+
+        from backend.services.free_search_provider import FreeOnlineSearchProvider
+        topic_label = topic.name if topic else (post.categories[0] if post.categories else "Industry Innovation")
+        is_hr_site = (
+            ("hr" in site_name.lower() or "thehrreview" in (site.slug if site else "").lower()) or
+            FreeOnlineSearchProvider._is_hr_workforce_query(topic_label)
+        )
 
         # Gather sources
         fake_research = [
-            {"title": s.get("title", post.title), "url": s.get("url", "https://example.com"), "source": s.get("domain", "Journal"), "key_claims": post.key_takeaways or []}
+            {
+                "title": s.get("title", post.title),
+                "url": s.get("url", "https://example.com"),
+                "source": s.get("domain", "Industry Report" if is_hr_site else "Journal"),
+                "source_domain": s.get("domain", "example.com"),
+                "key_claims": post.key_takeaways or []
+            }
             for s in (post.sources_used or [])
         ]
         if not fake_research:
-            fake_research = [{"title": post.title, "url": "https://example.com", "source": "Clinical Journal", "key_claims": post.key_takeaways or []}]
+            fake_research = [{
+                "title": post.title,
+                "url": "https://example.com",
+                "source": "Industry Report" if is_hr_site else "Clinical Journal",
+                "source_domain": "example.com",
+                "key_claims": post.key_takeaways or []
+            }]
 
-        pivot_directive = action_in.feedback or "Pivot to a distinctly different subtopic: emphasize cellular mechanisms, diagnostic sensitivity, and patient-centric healthcare access."
+        past_res = await db.execute(
+            select(GeneratedPost.title).where(
+                GeneratedPost.site_id == site_id,
+                GeneratedPost.status != "REJECTED"
+            )
+        )
+        avoid_titles = [t for t in past_res.scalars().all() if t]
+
+        default_pivot = (
+            "Pivot to a distinctly different HR angle: emphasize leadership execution, budget ROI, legal governance, and workplace culture using completely fresh wording."
+            if is_hr_site
+            else "Pivot to a distinctly different subtopic: emphasize cellular mechanisms, diagnostic sensitivity, and patient-centric healthcare access using completely fresh wording."
+        )
+        pivot_directive = action_in.feedback or default_pivot
 
         new_data = await pipeline.generator.generate_draft(
-            topic_name=topic.name if topic else "Medical Innovation",
+            topic_name=topic_label,
             research_articles=fake_research,
             rules=rules,
-            deviation_angle_instruction=pivot_directive
+            deviation_angle_instruction=pivot_directive,
+            site_name=site_name,
+            avoid_titles=avoid_titles[-15:],
+            angle_seed=(post.id or 1) + 7
+        )
+        new_data["is_hr"] = is_hr_site
+        repaired = yoast_optimizer.auto_fix_post(new_data)
+        new_data.update(repaired)
+
+        clean_body = clean_semantic_post_html(new_data.get("body_html", post.body_html))
+        sim_res = await pipeline.dedup_engine.check_post_generation_similarity(
+            db, clean_body, threshold=settings.DEDUP_SIMILARITY_THRESHOLD, site_id=site_id
         )
 
         # Update post
         post.title = new_data.get("title", post.title)
         post.slug = new_data.get("slug", post.slug)
         post.excerpt = new_data.get("excerpt", post.excerpt)
-        post.body_html = clean_semantic_post_html(new_data.get("body_html", post.body_html))
+        post.body_html = clean_body
         post.meta_title = new_data.get("meta_title", post.meta_title)
         post.meta_description = new_data.get("meta_description", post.meta_description)
+        post.focus_keyphrase = new_data.get("focus_keyphrase", post.focus_keyphrase)
         post.key_takeaways = new_data.get("key_takeaways", post.key_takeaways)
-        post.status = "PENDING_REVIEW"
-        post.similarity_status = "RE_ANGLED"
+        post.yoast_seo_score = new_data.get("yoast_seo_score", post.yoast_seo_score)
+        post.yoast_readability_score = new_data.get("yoast_readability_score", post.yoast_readability_score)
+        post.yoast_checklist = new_data.get("yoast_checklist", post.yoast_checklist)
+        post.similarity_score = sim_res["max_score"]
+        post.similarity_matched_id = sim_res["matched_post_id"]
+        post.similarity_status = "RE_ANGLED" if not sim_res["is_duplicate"] else "EXCEEDED_THRESHOLD"
+        post.status = "PENDING_REVIEW" if not sim_res["is_duplicate"] else "DUPLICATE_FLAGGED"
 
         await db.commit()
         await db.refresh(post)
-        return {"success": True, "status": post.status, "message": "Draft successfully regenerated with new angle."}
+        return {"success": True, "status": post.status, "similarity_score": post.similarity_score, "message": "Draft successfully regenerated with new angle."}
 
     else:
         raise HTTPException(status_code=400, detail=f"Unsupported action '{action_in.action}'.")

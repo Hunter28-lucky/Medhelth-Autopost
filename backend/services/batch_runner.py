@@ -197,7 +197,7 @@ class BatchExecutionManager:
                                 trigger_type="BATCH_ALL",
                                 force_fresh_search=force_fresh_search
                             ),
-                            timeout=35.0
+                            timeout=65.0
                         )
 
                     if result and result.get("success"):

@@ -449,6 +449,12 @@ class YoastSeoOptimizer:
         focus_keyphrase = post_data.get("focus_keyphrase") or self.derive_focus_keyphrase(title, post_data.get("tags", []))
         sources = post_data.get("sources_used", [])
 
+        is_hr = bool(post_data.get("is_hr"))
+        if not is_hr:
+            from backend.services.free_search_provider import FreeOnlineSearchProvider
+            check_text = " ".join([title] + list(post_data.get("categories") or []) + list(post_data.get("tags") or []))
+            is_hr = FreeOnlineSearchProvider._is_hr_workforce_query(check_text)
+
         soup = BeautifulSoup(body_html, "html.parser")
 
         # 1. Fix Introduction Paragraph (Ensure keyphrase is present near the front)
@@ -456,8 +462,10 @@ class YoastSeoOptimizer:
         if first_p:
             first_text = first_p.get_text()
             if focus_keyphrase.lower() not in first_text.lower():
-                # Prepend or smoothly weave keyphrase into first sentence
-                first_p.string = f"Recent clinical investigations into {focus_keyphrase.lower()} highlight critical healthcare advancements. " + first_text
+                if is_hr:
+                    first_p.string = f"Recent workforce developments around {focus_keyphrase.lower()} highlight evolving employer priorities. " + first_text
+                else:
+                    first_p.string = f"Recent clinical investigations into {focus_keyphrase.lower()} highlight critical healthcare advancements. " + first_text
 
         # 2. Fix Subheadings (Ensure at least one higher heading has the keyphrase, strictly <h6><strong>)
         h2s = soup.find_all(['h2', 'h3', 'h4', 'h5', 'h6'])
@@ -564,21 +572,39 @@ class YoastSeoOptimizer:
         if len(fixed_meta_title) > 60:
             fixed_meta_title = fixed_meta_title[:57].rstrip() + "..."
         elif len(fixed_meta_title) < 40:
-            fixed_meta_title = f"{fixed_meta_title} | Clinical Analysis"
+            suffix = " | Workforce Brief" if is_hr else " | Clinical Analysis"
+            fixed_meta_title = f"{fixed_meta_title}{suffix}"[:60]
 
-        # 7. Fix Slug
-        fixed_slug = re.sub(r'[^a-z0-9]+', '-', f"{focus_keyphrase}-{slug}".lower()).strip('-')[:60]
+        # 7. Fix Slug (Ensure keyphrase is present WITHOUT duplicating repeated words)
+        slug_clean = re.sub(r'[^a-z0-9]+', '-', (slug or title).lower()).strip('-')
+        kw_tokens = [w for w in re.split(r'[^a-z0-9]+', focus_keyphrase.lower()) if w]
+        slug_tokens = [w for w in slug_clean.split('-') if w]
+        if all(w in slug_tokens for w in kw_tokens):
+            combined_tokens = slug_tokens
+        else:
+            combined_tokens = kw_tokens + slug_tokens
+        seen_tok = set()
+        dedup_tokens = []
+        for tok in combined_tokens:
+            if tok not in seen_tok:
+                seen_tok.add(tok)
+                dedup_tokens.append(tok)
+        fixed_slug = "-".join(dedup_tokens)[:60].strip('-')
 
         # 8. Fix Meta Description (Ensure exactly 140-155 chars with keyphrase)
         if not meta_description or focus_keyphrase.lower() not in meta_description.lower():
-            fixed_meta_desc = f"Comprehensive clinical research review on {focus_keyphrase.lower()}. Explore multi-center trial outcomes, efficacy, and expert medical implications."
+            if is_hr:
+                fixed_meta_desc = f"Explore strategic workforce insights on {focus_keyphrase.lower()}, covering organizational impact, compliance, and practical team benchmarks."
+            else:
+                fixed_meta_desc = f"Comprehensive clinical research review on {focus_keyphrase.lower()}. Explore multi-center trial outcomes, efficacy, and expert medical implications."
         else:
             fixed_meta_desc = meta_description
 
         if len(fixed_meta_desc) > 155:
             fixed_meta_desc = fixed_meta_desc[:152].rstrip() + "..."
         elif len(fixed_meta_desc) < 125:
-            fixed_meta_desc = fixed_meta_desc.rstrip('.') + " Learn about key trial data, clinical outcomes, and healthcare regulatory milestones."
+            pad = " Learn key policy, retention, and operational takeaways." if is_hr else " Learn about key trial data, clinical outcomes, and healthcare regulatory milestones."
+            fixed_meta_desc = fixed_meta_desc.rstrip('.') + pad
             if len(fixed_meta_desc) > 155:
                 fixed_meta_desc = fixed_meta_desc[:152].rstrip() + "..."
 

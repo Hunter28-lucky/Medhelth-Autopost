@@ -487,7 +487,7 @@ class FreeOnlineSearchProvider(SearchProvider):
                             "ai" in query.lower() and any(k in text_to_check for k in ("ai", "agent", "tech", "digital", "automation", "intelligence"))
                         )
 
-                        if is_match or len(items) == 0:
+                        if is_match:
                             seen.add(link)
                             clean_desc = re.sub(r'<[^>]+>', '', desc).strip()
                             items.append({

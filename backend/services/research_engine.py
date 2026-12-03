@@ -97,7 +97,8 @@ class ResearchEngine:
     def extract_key_claims(self, text: str) -> List[str]:
         """
         Extract authentic statistical claims, cohort sample sizes, p-values,
-        hazard ratios, trial phases, and clinician quotes from text.
+        percentages, survey findings, financial metrics, and notable quotes from text
+        (supports both clinical/medical and HR/workforce journalism).
         """
         claims = []
         sentences = re.split(r'(?<=[.!?])\s+|\n+', text)
@@ -114,14 +115,18 @@ class ResearchEngine:
             if any(bad in s_clean.lower() for bad in ["verified clinical research", "published findings", "contextual evidence", "doi:"]):
                 continue
 
-            # Check for authentic clinical study indicators
+            # Check for authentic clinical OR HR/workforce quantitative & factual indicators
             is_claim = (
                 re.search(r'\b\d+(\.\d+)?%\b', s_clean) or
+                re.search(r'\$\s*\d+(?:\.\d+)?\s*(?:billion|million|thousand|k|m|b)?\b', s_clean, re.I) or
                 re.search(r'\bp\s*[<=]\s*0\.\d+\b', s_clean, re.I) or
                 re.search(r'\bphase\s+(I|II|III|IV|[1-4])\b', s_clean, re.I) or
                 re.search(r'\b(hazard ratio|odds ratio|HR|OR|AUC|sensitivity|specificity|relative risk)\b', s_clean, re.I) or
                 re.search(r'\b(n\s*=\s*\d+|cohort of \d+|total of \d+ patients|sample size)\b', s_clean, re.I) or
                 re.search(r'\b(FDA approval|clearance|endpoint|statistically significant)\b', s_clean, re.I) or
+                re.search(r'\b(survey|study|report|research|data|index|poll)\s+(?:of|from|by|found|showed|revealed|indicated)\b', s_clean, re.I) or
+                re.search(r'\b(\d[\d,]*\s+(?:employers|employees|workers|companies|organizations|leaders|respondents|hires|participants))\b', s_clean, re.I) or
+                re.search(r'\b(according to|reported that|announced|launched|enacted|ruling|guidance|regulation)\b', s_clean, re.I) or
                 ('"' in s_clean and len(s_clean) > 40)
             )
 
@@ -131,7 +136,28 @@ class ResearchEngine:
             if len(claims) >= 8:
                 break
 
+        # Fallback: if no regex matched, pull up to 4 substantive declarative sentences
+        if not claims:
+            for s in sentences:
+                s_clean = re.sub(r'https?://\S+', '', s.strip())
+                s_clean = re.sub(r'\s+', ' ', s_clean).strip(' :;-,."\'')
+                if 40 <= len(s_clean) <= 280 and len(s_clean.split()) >= 8:
+                    if not any(bad in s_clean.lower() for bad in ["verified clinical research", "published findings", "contextual evidence", "cookie", "subscribe", "sign in"]):
+                        claims.append(s_clean)
+                if len(claims) >= 4:
+                    break
+
         return claims
+
+    @staticmethod
+    def _normalize_headline_tokens(title: str) -> set:
+        cleaned = re.sub(r'\s*[-|–—]\s*[^-|–—]{2,40}$', '', title or '')
+        stop = {
+            "with", "from", "into", "after", "over", "under", "about", "that", "this",
+            "their", "have", "been", "more", "than", "study", "clinical", "trial",
+            "report", "news", "workplace", "workforce", "employee", "employees", "company", "companies"
+        }
+        return {w for w in re.split(r'\W+', cleaned.lower()) if len(w) > 3 and w not in stop}
 
     async def execute_research(
         self,
@@ -146,12 +172,18 @@ class ResearchEngine:
     ) -> List[Dict[str, Any]]:
         """
         Coordinates full research workflow:
-        1. Queries Search Provider
-        2. Filters out previously covered stories (URL hashes & title similarity)
+        1. Queries Search Provider (rotating keywords on subsequent runs so we don't always fetch the same #1 result)
+        2. Filters out previously covered stories (URL hashes, title similarity & core keyword overlap)
         3. Respects robots.txt
-        4. Extracts genuine text & clinical claims
+        4. Extracts genuine text & factual claims
         """
-        queries = keywords if keywords else [topic_name]
+        base_queries = list(keywords) if keywords else [topic_name]
+        if len(base_queries) > 1 and excluded_titles:
+            shift = len(excluded_titles) % len(base_queries)
+            queries = base_queries[shift:] + base_queries[:shift]
+        else:
+            queries = base_queries
+
         raw_results = await self.search_provider.search(
             queries=queries,
             lookback_days=lookback_days,
@@ -176,17 +208,26 @@ class ResearchEngine:
                 logger.info(f"Skipping previously published URL: {url}")
                 continue
 
-            # 2. Check title similarity against published history
-            title_norm = title.lower()
+            # 2. Check title similarity & core keyword overlap against published history
+            title_norm = re.sub(r'\s*[-|–—]\s*[^-|–—]{2,40}$', '', title.lower()).strip()
+            title_tokens = self._normalize_headline_tokens(title)
             is_title_dup = False
             for prev_t in seen_titles:
                 if not prev_t:
                     continue
-                ratio = difflib.SequenceMatcher(None, title_norm, prev_t.lower()).ratio()
-                if ratio >= 0.70:
+                prev_norm = re.sub(r'\s*[-|–—]\s*[^-|–—]{2,40}$', '', prev_t.lower()).strip()
+                ratio = difflib.SequenceMatcher(None, title_norm, prev_norm).ratio()
+                if ratio >= 0.65:
                     logger.info(f"Skipping overlapping story title '{title}' (Similarity {ratio*100:.1f}% to '{prev_t}')")
                     is_title_dup = True
                     break
+                prev_tokens = self._normalize_headline_tokens(prev_t)
+                if title_tokens and prev_tokens:
+                    tok_overlap = len(title_tokens.intersection(prev_tokens)) / max(min(len(title_tokens), len(prev_tokens)), 1)
+                    if tok_overlap >= 0.60 and len(title_tokens.intersection(prev_tokens)) >= 2:
+                        logger.info(f"Skipping overlapping story title '{title}' ({tok_overlap*100:.0f}% token overlap with '{prev_t}')")
+                        is_title_dup = True
+                        break
 
             if is_title_dup:
                 continue

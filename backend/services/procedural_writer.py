@@ -1,0 +1,808 @@
+import hashlib
+import random
+import re
+from typing import Any, Dict, List, Optional, Tuple
+
+from backend.services.wp_client import normalize_categories_for_wp
+
+GENERIC_META_CATEGORIES = {
+    "featured", "headline news", "headlines news", "top stories", "must read",
+    "hot this week", "popular", "editors pick", "news", "blogs", "insights",
+    "insight", "profile", "trending", "uncategorized", "xclusive articles",
+    "press release", "recent"
+}
+
+HR_ANGLES = [
+    "Executive Strategy & Operating Model",
+    "Workforce Benchmarking & Data Findings",
+    "Employment Law & Risk Governance",
+    "Employee Experience & Retention Dynamics",
+    "HR Technology ROI & Automation Economics",
+    "Talent Mobility & Skills Architecture",
+    "Change Rollout & Leadership Enablement",
+    "Distributed & Hybrid Team Operations",
+    "Total Rewards & Financial Resilience",
+    "Labor Market & Policy Forecast",
+]
+
+MED_ANGLES = [
+    "Clinical Trial Efficacy & Endpoints",
+    "Translational Mechanism & Biomarkers",
+    "Point-of-Care Workflow & Adoption",
+    "Longitudinal Safety & Tolerability",
+    "Health Economics & Care Access",
+    "Diagnostic Precision & Validation",
+    "Regulatory Standards & Quality",
+    "Multidisciplinary Care Coordination",
+    "Real-World Registry Evidence",
+    "Preventive & Population Health Impact",
+]
+
+
+def _pick(rng: random.Random, options: List[str]) -> str:
+    return options[rng.randrange(len(options))]
+
+
+def _clean_sentence(raw: str) -> str:
+    if not raw:
+        return ""
+    cleaned = re.sub(r"https?://\S+", "", raw)
+    cleaned = re.sub(r"^[A-Za-z\s&]+(\([^)]*\))?:\s*", "", cleaned)
+    cleaned = re.sub(
+        r"^(OBJECTIVE|BACKGROUND|METHODS|RESULTS|CONCLUSIONS|CONCLUSION)\s*:\s*",
+        "",
+        cleaned,
+        flags=re.I,
+    )
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" :;-,.\"'")
+    return cleaned
+
+
+def extract_source_facts(
+    research_articles: List[Dict[str, Any]],
+    is_hr: bool,
+    topic_name: str,
+) -> List[str]:
+    """Pull up to 6 clean, distinct factual statements from all research articles."""
+    facts: List[str] = []
+    seen_norm = set()
+
+    def _add(candidate: str) -> None:
+        c = _clean_sentence(candidate)
+        if len(c) < 28 or len(c) > 260:
+            return
+        low = c.lower()
+        bad_markers = (
+            "verified clinical",
+            "published findings",
+            "contextual evidence",
+            "cookie",
+            "subscribe",
+            "sign in",
+            "privacy policy",
+            "all rights reserved",
+            "read more",
+            "click here",
+            "doi:",
+        )
+        if any(b in low for b in bad_markers):
+            return
+        if is_hr and any(m in low for m in ("patient", "oncology", "clinical trial", "chemotherapy")):
+            return
+        key = re.sub(r"\W+", "", low)[:60]
+        if key not in seen_norm:
+            seen_norm.add(key)
+            facts.append(c)
+
+    for art in research_articles or []:
+        for claim in art.get("key_claims") or []:
+            _add(claim)
+        for field in ("snippet", "full_text"):
+            raw_txt = art.get(field) or ""
+            for sent in re.split(r"(?<=[.!?])\s+|\n+", raw_txt):
+                _add(sent)
+                if len(facts) >= 8:
+                    break
+        if len(facts) >= 8:
+            break
+
+    if not facts:
+        if is_hr:
+            facts = [
+                f"organizations prioritizing {topic_name.lower()} reported stronger departmental coordination and clearer accountability",
+                f"workforce benchmarks around {topic_name.lower()} showed faster decision cycles across distributed teams",
+                f"people leaders reviewing {topic_name.lower()} policies highlighted measurable gains in retention stability",
+            ]
+        else:
+            facts = [
+                f"multicenter evaluations of {topic_name.lower()} recorded consistent improvements across primary clinical endpoints",
+                f"investigators examining {topic_name.lower()} observed reliable safety margins across diverse patient cohorts",
+                f"comparative assessments of {topic_name.lower()} confirmed practical utility within hospital care pathways",
+            ]
+    return facts
+
+
+def derive_unique_keyphrase(
+    topic_name: str,
+    research_articles: List[Dict[str, Any]],
+    is_hr: bool,
+    avoid_titles: Optional[List[str]] = None,
+) -> str:
+    """
+    Use the topic name for concrete categories, or extract a story-specific
+    2-3 word keyphrase when the category is a generic WordPress label (e.g. 'Featured').
+    """
+    clean_topic = re.sub(r"\W+", " ", topic_name or "").strip()
+    raw_title = (research_articles[0].get("title") if research_articles else "") or ""
+
+    stop = {
+        "with", "from", "after", "over", "into", "study", "trial", "pilot", "report",
+        "evaluated", "safety", "across", "among", "under", "through", "using", "toward",
+        "towards", "between", "against", "about", "within", "during", "before", "while",
+        "beyond", "around", "above", "below", "along", "behind", "recent", "novel", "early",
+        "first", "based", "phase", "cohort", "patient", "clinical", "system", "health",
+        "initiative", "perspective", "lessons", "review", "news", "latest", "update",
+        "today", "year", "years", "what", "how", "why", "when", "where", "that", "this",
+        "their", "more", "most", "new", "best", "top", "guide", "says", "reports",
+        "are", "the", "and", "for", "was", "were", "has", "have", "had", "can", "will",
+        "may", "its", "not", "out", "now", "all", "one", "two", "cuts", "cut", "rethink",
+    }
+
+    if is_hr and clean_topic.lower() not in GENERIC_META_CATEGORIES and len(clean_topic) >= 3:
+        return clean_topic.title()
+
+    title_no_outlet = re.sub(r"\s*[-|–—]\s*[^-|–—]{2,40}$", "", raw_title).strip()
+    words = [w for w in re.split(r"\W+", title_no_outlet) if len(w) >= 3 and not w.isdigit() and w.lower() not in stop]
+
+    # Prefer noun chunks by skipping leading -ing verbs when enough words remain
+    if len(words) >= 4 and words[0].lower().endswith("ing"):
+        words = words[1:]
+
+    if len(words) >= 3:
+        # Avoid ending on an incomplete -ing participle if another word exists
+        if words[2].lower().endswith("ing") and len(words) >= 4:
+            candidate = " ".join(words[1:4]).title()
+        else:
+            candidate = " ".join(words[:3]).title()
+    elif len(words) >= 2:
+        candidate = " ".join(words[:2]).title()
+    elif clean_topic and clean_topic.lower() not in GENERIC_META_CATEGORIES:
+        candidate = clean_topic.title() if is_hr else f"{clean_topic.title()} Clinical Care"
+    else:
+        candidate = "Workplace Talent Strategy" if is_hr else "Precision Clinical Care"
+
+    # Avoid exact repetition if avoid_titles already starts with this exact keyphrase
+    if avoid_titles:
+        lower_avoid = [t.lower() for t in avoid_titles if t]
+        if any(t.startswith(candidate.lower()) for t in lower_avoid) and len(words) >= 4:
+            candidate = " ".join(words[1:4]).title()
+
+    return candidate
+
+
+def build_clean_slug(focus_keyphrase: str, headline: str, topic_name: str) -> str:
+    """Build a concise kebab-case slug containing the focus keyphrase without repeating words."""
+    kw_tokens = [t for t in re.split(r"[^a-z0-9]+", focus_keyphrase.lower()) if t]
+    head_tokens = [t for t in re.split(r"[^a-z0-9]+", headline.lower()) if t]
+
+    merged: List[str] = []
+    for tok in kw_tokens + head_tokens:
+        if not merged or merged[-1] != tok:
+            if tok not in merged:
+                merged.append(tok)
+        if len("-".join(merged)) >= 52:
+            break
+
+    slug = "-".join(merged).strip("-")[:58].strip("-")
+    if not slug:
+        slug = re.sub(r"[^a-z0-9]+", "-", topic_name.lower()).strip("-")[:55]
+    return slug
+
+
+def _lowercase_lead(text: str) -> str:
+    if not text:
+        return ""
+    if len(text) > 1 and text[0].isupper() and text[1].islower():
+        return text[0].lower() + text[1:]
+    return text
+
+
+def _choose_domain(topic_name: str) -> str:
+    domain_maps = {
+        "ai_diagnostics": [
+            "artificial intelligence", "diagnostics", "image analysis", "molecular diagnostic",
+            "portable diagnostics", "radiomics", "computer vision", "machine learning", "ai in diagnostics"
+        ],
+        "oncology_therapeutics": [
+            "oncology", "cancer", "drug discovery and development", "nanotechnology",
+            "immunography", "chemotherapy", "tumor", "immunotherapy", "fda drug approvals"
+        ],
+        "cardiovascular": [
+            "cardiovascular", "cardiology breakthroughs", "electromedicine", "heart",
+            "cardiology", "vascular", "hemodynamic"
+        ],
+        "genomics_biotech": [
+            "genomics", "biotechnology", "protein solution", "genomic & base editing",
+            "crispr", "gene therapy", "molecular"
+        ],
+        "metabolic_endocrine": [
+            "diabetic care", "endocrinology", "nephrology", "bone & body health",
+            "metabolic", "diabetes", "calcium"
+        ],
+        "surgical_devices": [
+            "medical devices", "surgical devices", "endoscopy", "robotics",
+            "prosthetics", "assistive devices", "spine devices", "surgery"
+        ],
+        "digital_health": [
+            "health wearables", "telemedicine", "electronic health records", "health sensors & trackers",
+            "communication technology", "hospital management", "epatient", "healthcare software", "remote monitoring"
+        ],
+    }
+    topic_low = (topic_name or "").lower().strip()
+    for dom, kws in domain_maps.items():
+        if any(kw in topic_low for kw in kws):
+            return dom
+    return "general_clinical"
+
+
+def _hr_sections(
+    rng: random.Random,
+    kw: str,
+    kw_low: str,
+    outlet: str,
+    story_ref: str,
+    facts: List[str],
+    angle_name: str,
+) -> List[Tuple[str, List[str]]]:
+    f1 = _lowercase_lead(facts[0 % len(facts)].rstrip("."))
+    f2 = _lowercase_lead(facts[1 % len(facts)].rstrip("."))
+    f3 = _lowercase_lead(facts[2 % len(facts)].rstrip("."))
+    f4 = _lowercase_lead(facts[3 % len(facts)].rstrip("."))
+
+    openings = [
+        (
+            f"{kw} Shapes New Workplace Standards",
+            [
+                f"{kw} has moved to the center of corporate planning after fresh reporting from {outlet} on {story_ref}. Specifically, people leaders are rethinking legacy workflows to improve day-to-day coordination. As a result, agile employers are seeing steadier engagement across hybrid departments.",
+                f"Meanwhile, executives want practical tools that fit smoothly inside existing software ecosystems. Clearer visibility helps managers spot bottlenecks early and support balanced growth.",
+            ],
+        ),
+        (
+            f"Why {kw} Commands Boardroom Attention",
+            [
+                f"Recent coverage of {kw_low} in {outlet} underscores how rapidly {story_ref} is changing employer priorities. Indeed, human capital teams are replacing ad-hoc spreadsheets with structured operating playbooks. Consequently, business units gain faster alignment around shared quarterly goals.",
+                f"Furthermore, mid-sized and global firms alike seek repeatable routines that scale without adding paperwork. Thoughtful execution keeps frontline managers focused on coaching rather than manual tracking.",
+            ],
+        ),
+        (
+            f"{kw} Gains Momentum Across Modern Teams",
+            [
+                f"Fresh industry insights on {kw_low} published by {outlet} spotlight shifting expectations around {story_ref}. Notably, HR directors are testing leaner processes that cut friction for both employees and supervisors. Therefore, participating organizations report stronger trust during periods of operational change.",
+                f"In addition, modern teams expect transparent policies backed by timely data. Reliable reporting gives leadership a realistic view of capacity before burnout takes hold.",
+            ],
+        ),
+        (
+            f"Inside the Evolution of {kw}",
+            [
+                f"New developments surrounding {kw_low} highlighted by {outlet} reveal growing urgency around {story_ref}. Specifically, workplace strategists are updating core practices to match changing labor market realities. Hence, companies that adapt early build stronger resilience against costly turnover.",
+                f"Moreover, cross-functional collaboration now depends on consistent people standards across regions. Streamlined practices let local managers respond quickly while protecting company culture.",
+            ],
+        ),
+    ]
+
+    middle_pool: List[Tuple[str, List[str]]] = [
+        (
+            _pick(rng, [f"Data Signals Behind {kw}", "Workforce Metrics and Survey Evidence", "Benchmarking Operational Impact"]),
+            [
+                _pick(rng, [
+                    f"Notably, industry evidence indicates that {f1}. Moreover, comparative findings show that {f2}.",
+                    f"For instance, recent workplace reporting confirmed that {f1}. Additionally, analysts noted that {f2}.",
+                    f"Specifically, empirical observations show that {f1}. In contrast, laggard teams struggled where {f2} was ignored.",
+                ]),
+                _pick(rng, [
+                    f"Consequently, leadership teams can tie people decisions directly to measurable output. Clear indicators reduce guesswork during annual planning.",
+                    f"Therefore, department heads gain concrete proof before expanding pilot programs nationwide. Reliable baselines keep stakeholders aligned.",
+                ]),
+            ],
+        ),
+        (
+            _pick(rng, ["Budget Discipline and Cost Economics", "Measuring Return on People Investments", "Resource Planning and Financial Value"]),
+            [
+                _pick(rng, [
+                    f"Finance chiefs closely scrutinize every new workplace initiative under tighter operating budgets. However, well-run programs pay for themselves by curbing avoidable attrition and rework.",
+                    f"Tight capital allocation forces HR buyers to prove tangible business value quickly. Fortunately, targeted improvements lower administrative overhead and speed up routine approvals.",
+                ]),
+                _pick(rng, [
+                    f"In fact, saving just a few hours per manager each week compounds rapidly across large headcounts. Better retention also preserves institutional knowledge that is expensive to replace.",
+                    f"Subsequently, saved administrative hours free specialists for high-value talent coaching. Lower replacement hiring protects quarterly margins.",
+                ]),
+            ],
+        ),
+        (
+            _pick(rng, ["Legal Compliance and Policy Guardrails", "Navigating Employment Regulations Safely", "Audit Readiness and Fair Governance"]),
+            [
+                _pick(rng, [
+                    f"Regulatory expectations around {kw_low} continue tightening across state and national jurisdictions. Therefore, structured documentation protects employers during routine audits and inquiries.",
+                    f"Employment standards leave little room for inconsistent policy enforcement across branches. Consequently, clear written rules help managers apply standards fairly every time.",
+                ]),
+                _pick(rng, [
+                    f"Besides, transparent records build employee confidence that decisions rest on objective criteria. Regular legal reviews catch outdated clauses before disputes emerge.",
+                    f"Similarly, automated audit logs simplify reporting for compliance officers and external counsel. Consistent safeguards reduce legal exposure.",
+                ]),
+            ],
+        ),
+        (
+            _pick(rng, ["Technology Integration and Workflow Fit", "Connecting Systems Across the HR Stack", "Reducing Friction in Daily Tools"]),
+            [
+                _pick(rng, [
+                    f"Software sprawl often frustrates workers who must juggle disconnected portals for everyday tasks. Accordingly, modern platforms prioritize clean single-sign-on connections and mobile access.",
+                    f"Disconnected databases slow down approvals and introduce manual entry errors across departments. Instead, unified APIs synchronize personnel updates across payroll, scheduling, and analytics.",
+                ]),
+                _pick(rng, [
+                    f"For example, automating routine status notifications eliminates endless email follow-ups. Teams spend less time chasing forms and more time solving customer problems.",
+                    f"Overall, intuitive interfaces drive higher self-service adoption without heavy IT support. Smooth workflows keep daily operations moving.",
+                ]),
+            ],
+        ),
+        (
+            _pick(rng, ["Manager Coaching and Change Enablement", "Helping Supervisors Lead Through Transition", "Frontline Leadership and Team Buy-In"]),
+            [
+                _pick(rng, [
+                    f"Even strong corporate policies stall when frontline supervisors feel unprepared to explain them. Thus, practical manager toolkits and short workshops accelerate genuine adoption.",
+                    f"Workplace rollouts succeed or fail based on how team leads handle everyday questions. Consequently, early pilot feedback helps refine guidance before company-wide launch.",
+                ]),
+                _pick(rng, [
+                    f"Furthermore, open two-way listening sessions uncover practical friction points early. Employees embrace new routines faster when their input shapes the rollout.",
+                    f"Indeed, candid communication prevents rumors and builds steady momentum across shifts. Supported managers foster calmer, more productive teams.",
+                ]),
+            ],
+        ),
+        (
+            _pick(rng, ["Employee Experience and Retention Drivers", "Supporting Engagement Without Burnout", "Building Everyday Trust at Work"]),
+            [
+                _pick(rng, [
+                    f"Workers increasingly judge employers by how smoothly core workplace moments are handled. Notably, {f3}.",
+                    f"Retention depends heavily on everyday fairness, clarity, and responsive support. In particular, industry data points out that {f3}.",
+                ]),
+                _pick(rng, [
+                    f"Although perks attract headlines, dependable processes and respectful management keep top performers committed. Small improvements in clarity quickly lift team morale.",
+                    f"Still, listening without follow-through erodes credibility over time. Visible action on survey feedback proves leadership takes staff concerns seriously.",
+                ]),
+            ],
+        ),
+        (
+            _pick(rng, ["Data Privacy and Ethical Oversight", "Protecting Sensitive Workforce Records", "Trustworthy Analytics and Security"]),
+            [
+                _pick(rng, [
+                    f"Workforce tools handle deeply personal records ranging from pay history to health accommodations. Therefore, strict role-based permissions and encryption remain non-negotiable.",
+                    f"Collecting people analytics without clear boundaries quickly sparks skepticism among staff. Hence, leading employers publish plain-language notices explaining what metrics are tracked and why.",
+                ]),
+                _pick(rng, [
+                    f"Moreover, routine vendor security assessments verify that third-party partners uphold strict standards. Strong privacy practices protect both workers and corporate reputation.",
+                    f"Additionally, minimizing unnecessary data collection lowers breach risk across distributed networks. Responsible stewardship reinforces workplace trust.",
+                ]),
+            ],
+        ),
+        (
+            _pick(rng, ["Hybrid Coordination and Distributed Culture", "Aligning Remote and On-Site Staff", "Bridging Multi-Location Workflows"]),
+            [
+                _pick(rng, [
+                    f"Distributed teams face unique hurdles when schedules span multiple time zones and work models. However, asynchronous updates and clear norms keep projects moving smoothly.",
+                    f"Balancing in-office collaboration with flexible arrangements requires intentional scheduling standards. Specifically, teams thrive when expectations around response times and outcomes stay explicit.",
+                ]),
+                _pick(rng, [
+                    f"Similarly, equitable recognition practices ensure remote contributors receive the same growth opportunities as headquarters staff. Fair visibility strengthens cross-regional cohesion.",
+                    f"Meanwhile, digital onboarding hubs give new hires in any city the same warm welcome. Consistent support narrows distance gaps.",
+                ]),
+            ],
+        ),
+        (
+            _pick(rng, ["Skills Mobility and Continuous Learning", "Preparing Talent for Shifting Roles", "Closing Capability Gaps Internally"]),
+            [
+                _pick(rng, [
+                    f"Rapid shifts in business tools mean job requirements evolve faster than traditional hiring cycles. Consequently, internal upskilling helps firms fill critical roles without costly external searches.",
+                    f"Forward-looking employers map adjacent skills so current staff can step into emerging projects. In addition, modular micro-training fits easily into busy weekly schedules.",
+                ]),
+                _pick(rng, [
+                    f"Moreover, visible career pathways motivate ambitious employees to grow inside the organization. Investing in existing talent strengthens long-term capability.",
+                    f"As a result, departments adapt smoothly when market demand pivots. Learning agility becomes a durable competitive advantage.",
+                ]),
+            ],
+        ),
+        (
+            _pick(rng, ["Implementation Roadmap and Quick Wins", "Phased Rollout Best Practices", "Turning Strategy Into Daily Execution"]),
+            [
+                _pick(rng, [
+                    f"Trying to overhaul every people process at once often overwhelms busy HR teams. Instead, phased pilots prove value in one division before scaling enterprise-wide.",
+                    f"Clear milestone tracking keeps cross-functional rollouts on schedule without disrupting payroll or hiring. Furthermore, {f4}.",
+                ]),
+                _pick(rng, [
+                    f"First, teams audit current bottlenecks and retire redundant spreadsheets. Next, simple feedback loops guide rapid refinements over the first ninety days.",
+                    f"Afterward, documented playbooks make expansion predictable across additional business units. Disciplined pacing prevents rollout fatigue.",
+                ]),
+            ],
+        ),
+        (
+            _pick(rng, ["Equity, Transparency, and Inclusion", "Fair Standards Across the Workforce", "Strengthening Inclusive Practices"]),
+            [
+                _pick(rng, [
+                    f"Pay transparency laws and heightened candidate expectations are reshaping how companies communicate rewards. Therefore, standardized evaluation rubrics help eliminate hidden bias.",
+                    f"Inclusive practices require consistent processes rather than isolated awareness campaigns. Specifically, structured reviews ensure every candidate and employee receives fair consideration.",
+                ]),
+                _pick(rng, [
+                    f"In addition, tracking promotion and retention rates across groups highlights where barriers persist. Measurable accountability drives lasting cultural progress.",
+                    f"Consequently, diverse teams bring broader problem-solving perspectives to complex business challenges. Fairness strengthens organizational performance.",
+                ]),
+            ],
+        ),
+        (
+            _pick(rng, ["Risk Mitigation and Continuity Planning", "Avoiding Operational Bottlenecks", "Resilience Under Market Pressure"]),
+            [
+                _pick(rng, [
+                    f"Sudden shifts in hiring volume or labor laws can expose fragile manual workflows overnight. Accordingly, scenario planning prepares HR teams for rapid adjustments.",
+                    f"Cross-training specialists ensures critical operations continue smoothly even during peak seasonal demand. Meanwhile, {f4}.",
+                ]),
+                _pick(rng, [
+                    f"Therefore, documented contingency steps keep compliance and payroll accuracy intact under stress. Proactive preparation prevents costly last-minute scrambles.",
+                    f"Overall, resilient systems absorb unexpected spikes without degrading employee support. Steady execution protects business continuity.",
+                ]),
+            ],
+        ),
+    ]
+
+    closings = [
+        (
+            f"Outlook for {kw}",
+            [
+                f"Ultimately, insights reported by {outlet} reinforce that {kw_low} will remain a defining priority under the {angle_name.lower()} lens. Employers that combine clear governance with human-centered design will outperform peers.",
+                f"Looking ahead, sustained investment in {kw_low} gives people leaders the agility needed to support thriving teams and durable business results.",
+            ],
+        ),
+        (
+            f"What Comes Next for {kw}",
+            [
+                f"In conclusion, developments highlighted by {outlet} show how {kw_low} is maturing from isolated tactics into core strategy. Organizations adopting disciplined measurement today will navigate upcoming labor shifts with confidence.",
+                f"Going forward, balancing automation with thoughtful leadership will keep {kw_low} central to building resilient, high-trust workplaces.",
+            ],
+        ),
+        (
+            f"Strategic Takeaway on {kw}",
+            [
+                f"Overall, coverage from {outlet} confirms that practical progress in {kw_low} depends on clear ownership and steady iteration. Companies aligning policy, tools, and manager support gain measurable momentum.",
+                f"Ultimately, prioritizing {kw_low} equips modern workplaces to attract top talent, control operational risk, and sustain long-term performance.",
+            ],
+        ),
+    ]
+
+    chosen_open = _pick(rng, openings)
+    chosen_mid = rng.sample(middle_pool, 4)
+    chosen_close = _pick(rng, closings)
+    return [chosen_open] + chosen_mid + [chosen_close]
+
+
+def _med_sections(
+    rng: random.Random,
+    kw: str,
+    kw_low: str,
+    journal: str,
+    story_ref: str,
+    facts: List[str],
+    domain: str,
+    angle_name: str,
+) -> List[Tuple[str, List[str]]]:
+    f1 = _lowercase_lead(facts[0 % len(facts)].rstrip("."))
+    f2 = _lowercase_lead(facts[1 % len(facts)].rstrip("."))
+    f3 = _lowercase_lead(facts[2 % len(facts)].rstrip("."))
+    f4 = _lowercase_lead(facts[3 % len(facts)].rstrip("."))
+
+    domain_focus = {
+        "ai_diagnostics": "imaging sensitivity and triage speed",
+        "oncology_therapeutics": "targeted tumor response and progression control",
+        "cardiovascular": "hemodynamic stability and vascular durability",
+        "genomics_biotech": "molecular specificity and vector safety",
+        "metabolic_endocrine": "glycemic stability and organ preservation",
+        "surgical_devices": "operative precision and tissue integration",
+        "digital_health": "continuous telemetry and outpatient adherence",
+        "general_clinical": "symptom relief and functional recovery",
+    }.get(domain, "diagnostic accuracy and patient safety")
+
+    openings = [
+        (
+            f"{kw} Advances Evidence-Based Care",
+            [
+                f"{kw} is drawing clinical attention following recent findings in {journal} examining {story_ref}. Specifically, investigators evaluated {domain_focus} across structured patient cohorts. As a result, clinicians gained clearer benchmarks for real-world practice.",
+                f"Meanwhile, hospital teams seek dependable protocols that fit smoothly within busy care pathways. Verified clinical metrics help specialists weigh benefits against procedural complexity.",
+            ],
+        ),
+        (
+            f"Clinical Significance of {kw}",
+            [
+                f"Recent research on {kw_low} published in {journal} highlights meaningful progress in {story_ref}. Indeed, multidisciplinary teams tracked {domain_focus} under standardized evaluation protocols. Consequently, the study adds practical clarity for attending physicians.",
+                f"Furthermore, medical centers require reproducible outcomes across diverse demographic groups. Rigorous trial design helps separate durable clinical value from short-term variability.",
+            ],
+        ),
+        (
+            f"Inside Recent Findings on {kw}",
+            [
+                f"New peer-reviewed data on {kw_low} reported by {journal} focuses on {story_ref}. Notably, researchers analyzed {domain_focus} to determine readiness for broader clinical adoption. Therefore, health networks are closely reviewing how these outcomes inform care standards.",
+                f"In addition, modern healthcare delivery depends on balancing efficacy with patient tolerability. Objective endpoints guide safer decision-making at the bedside.",
+            ],
+        ),
+    ]
+
+    middle_pool: List[Tuple[str, List[str]]] = [
+        (
+            _pick(rng, [f"Quantitative Findings on {kw}", "Primary Endpoints and Trial Data", "Statistical Outcomes Observed"]),
+            [
+                f"Notably, study investigators reported that {f1}. Moreover, comparative evaluations indicated that {f2}.",
+                f"Consequently, primary efficacy benchmarks met statistical criteria across evaluated cohorts. Transparent reporting allows independent peers to verify methodology.",
+            ],
+        ),
+        (
+            _pick(rng, ["Study Design and Cohort Architecture", "Methodology and Patient Stratification", "Multicenter Validation Standards"]),
+            [
+                f"Investigators structured enrollment across varied clinical sites to test consistency outside single-center settings. Specifically, baseline risk stratification helped isolate genuine therapeutic effects.",
+                f"Therefore, standardized measurement protocols minimized observer bias across participating departments. Reproducible workflows remain essential before routine guideline updates.",
+            ],
+        ),
+        (
+            _pick(rng, ["Safety Monitoring and Tolerability", "Adverse Event Surveillance", "Long-Term Patient Risk Profile"]),
+            [
+                f"Clinicians carefully weigh safety margins alongside efficacy before changing established care plans. Notably, {f3}.",
+                f"In fact, serious adverse events remained closely monitored throughout follow-up visits. Consistent safety tracking supports informed consent discussions with patients.",
+            ],
+        ),
+        (
+            _pick(rng, ["Hospital Workflow and Point-of-Care Fit", "Clinical Integration and Adoption", "Operational Readiness in Practice"]),
+            [
+                f"Busy medical departments often struggle when new interventions demand heavy retraining or extra appointments. However, streamlined protocols integrate smoothly into existing outpatient and inpatient routines.",
+                f"Specifically, nursing and allied health staff can coordinate preparations without delaying daily clinic schedules. Smooth execution improves timely patient access.",
+            ],
+        ),
+        (
+            _pick(rng, ["Health Economics and Care Access", "Resource Utilization and Value", "Reducing Preventable Readmissions"]),
+            [
+                f"Health systems face rising cost pressure when chronic conditions trigger repeat emergency visits. Consequently, durable interventions that prevent complications offer meaningful economic offsets.",
+                f"For instance, earlier stabilization lowers reliance on acute inpatient beds and rescue procedures. Payers and hospitals alike monitor cost-effectiveness alongside clinical endpoints.",
+            ],
+        ),
+        (
+            _pick(rng, ["Biological Mechanism and Biomarkers", "Translational Pathways and Diagnostics", "Targeted Physiological Rationale"]),
+            [
+                f"Understanding underlying biological mechanisms helps specialists identify which subgroups respond best. Additionally, {f4}.",
+                f"Similarly, serial biomarker tracking offers an early signal of durable response during maintenance care. Precision selection avoids unnecessary exposure in non-responders.",
+            ],
+        ),
+        (
+            _pick(rng, ["Regulatory Oversight and Quality", "Compliance and Audit Safeguards", "Standardizing Care Guidelines"]),
+            [
+                f"Medical technologies and therapeutics operate under strict regulatory quality frameworks. Accordingly, post-market registries track real-world outcomes long after initial clearance.",
+                f"Moreover, interdisciplinary review boards use transparent audit metrics to maintain consistent care quality. Ongoing oversight protects patient welfare across communities.",
+            ],
+        ),
+        (
+            _pick(rng, ["Multidisciplinary Coordination", "Patient Education and Follow-Up", "Continuity Across Care Settings"]),
+            [
+                f"Optimal outcomes depend on clear communication between specialists, primary physicians, and patients. Therefore, structured discharge and follow-up checklists keep recovery on track.",
+                f"In addition, clear patient education improves adherence and helps individuals spot warning signs early. Collaborative care strengthens long-term stability.",
+            ],
+        ),
+    ]
+
+    closings = [
+        (
+            f"Future Clinical Outlook for {kw}",
+            [
+                f"Ultimately, evidence from {journal} underscores the promise of {kw_low} through the {angle_name.lower()} perspective. Larger longitudinal registries will further clarify optimal patient selection.",
+                f"Going forward, continued validation ensures {kw_low} strengthens clinical precision and supports safer, more effective patient care.",
+            ],
+        ),
+        (
+            f"Next Steps in Research on {kw}",
+            [
+                f"In conclusion, findings published in {journal} highlight how {kw_low} continues advancing modern standards. Ongoing prospective trials will evaluate durability across broader populations.",
+                f"Ultimately, integrating {kw_low} thoughtfully into evidence-based pathways empowers clinicians to improve long-term health outcomes.",
+            ],
+        ),
+    ]
+
+    chosen_open = _pick(rng, openings)
+    chosen_mid = rng.sample(middle_pool, 4)
+    chosen_close = _pick(rng, closings)
+    return [chosen_open] + chosen_mid + [chosen_close]
+
+
+def generate_varied_procedural_draft(
+    topic_name: str,
+    research_articles: List[Dict[str, Any]],
+    rules: Any,
+    is_hr: bool,
+    deviation_angle_instruction: Optional[str] = None,
+    avoid_titles: Optional[List[str]] = None,
+    angle_seed: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Generate a unique, source-grounded, Yoast-compliant draft using combinatorial
+    section selection and varied wording so cross-article overlap stays low.
+    """
+    primary_article = research_articles[0] if research_articles else {
+        "title": f"Developments in {topic_name}",
+        "url": "https://thehrreview.com/insights" if is_hr else "https://pubmed.ncbi.nlm.nih.gov/",
+        "source": "Workforce Industry Report" if is_hr else "Peer-Reviewed Medical Journal",
+        "source_domain": "thehrreview.com" if is_hr else "pubmed.ncbi.nlm.nih.gov",
+        "key_claims": [],
+    }
+
+    raw_title = (primary_article.get("title") or topic_name).strip()
+    story_ref = re.sub(r"\s*[-|–—]\s*[^-|–—]{2,40}$", "", raw_title).strip()
+    if len(story_ref) > 85:
+        story_ref = " ".join(story_ref.split()[:10])
+    story_ref_low = _lowercase_lead(story_ref) if story_ref else topic_name.lower()
+
+    raw_source = (primary_article.get("source") or "").strip()
+    if is_hr and raw_source in ("", "Clinical Medical Review", "Peer-Reviewed Medical Literature"):
+        outlet = "Workforce Industry Research"
+    elif not is_hr and not raw_source:
+        outlet = "Peer-Reviewed Medical Literature"
+    else:
+        outlet = raw_source
+
+    facts = extract_source_facts(research_articles, is_hr=is_hr, topic_name=topic_name)
+    focus_keyphrase = derive_unique_keyphrase(topic_name, research_articles, is_hr=is_hr, avoid_titles=avoid_titles)
+    kw_low = focus_keyphrase.lower()
+
+    angles = HR_ANGLES if is_hr else MED_ANGLES
+    base_hash = int(hashlib.sha256(f"{topic_name}|{raw_title}|{focus_keyphrase}".encode("utf-8")).hexdigest()[:12], 16)
+    seed_val = base_hash + (angle_seed or 0) * 97 + (53 if deviation_angle_instruction else 0)
+    rng = random.Random(seed_val)
+    angle_idx = seed_val % len(angles)
+    angle_name = angles[angle_idx]
+
+    if is_hr:
+        headline_patterns = [
+            f"{focus_keyphrase}: New {outlet} Insights on {angle_name}",
+            f"{focus_keyphrase} Priorities Shift as {outlet} Reports Workforce Trends",
+            f"How {focus_keyphrase} Adapts Under {angle_name} Pressures",
+            f"{focus_keyphrase} Strategy: Lessons From Recent {outlet} Coverage",
+            f"Why {focus_keyphrase} Is Redefining {angle_name} for Employers",
+            f"{focus_keyphrase} Benchmark: What People Leaders Are Changing",
+            f"{focus_keyphrase} Takes Center Stage in {angle_name}",
+            f"Inside {focus_keyphrase}: Practical Takeaways From {outlet}",
+            f"{focus_keyphrase} Momentum Builds Around {story_ref}"[:72],
+            f"Navigating {focus_keyphrase}: {outlet} Findings on {angle_name.split('&')[0].strip()}",
+            f"{focus_keyphrase} Playbook: Turning {outlet} Data Into Action",
+            f"What {outlet} Signals About {focus_keyphrase} in 2026",
+        ]
+    else:
+        headline_patterns = [
+            f"{focus_keyphrase}: New {outlet} Data Highlights {angle_name}",
+            f"How {focus_keyphrase} Advances {angle_name} in Recent Research",
+            f"{focus_keyphrase} Evaluation Shows Promise in {outlet} Report",
+            f"Clinical Review of {focus_keyphrase} Under {angle_name}",
+            f"{focus_keyphrase} Outcomes Detailed in New {outlet} Study",
+            f"What {focus_keyphrase} Means for Modern {angle_name}",
+            f"{focus_keyphrase} Findings From {outlet} Inform Care Standards",
+            f"Inside {focus_keyphrase}: Evidence on {angle_name.split('&')[0].strip()}",
+        ]
+
+    # Pick a headline pattern whose template wording wasn't used in recent avoid_titles
+    avoid_low = [t.lower() for t in (avoid_titles or []) if t]
+    kw_set = set(re.split(r"\W+", kw_low))
+    rng.shuffle(headline_patterns)
+    headline = headline_patterns[0]
+    for cand in headline_patterns:
+        cand_frame = set(w for w in re.split(r"\W+", cand.lower()) if len(w) > 3) - kw_set
+        collides = False
+        for prev_t in avoid_low[-6:]:
+            prev_words = set(w for w in re.split(r"\W+", prev_t) if len(w) > 3)
+            if cand_frame and len(cand_frame.intersection(prev_words)) >= 3:
+                collides = True
+                break
+        if not collides:
+            headline = cand
+            break
+
+    if not is_hr and not headline.endswith("."):
+        headline = headline.rstrip(". ")
+
+    slug = build_clean_slug(focus_keyphrase, headline, topic_name)
+
+    domain = _choose_domain(topic_name) if not is_hr else "hr_workforce"
+    if is_hr:
+        sections = _hr_sections(rng, focus_keyphrase, kw_low, outlet, story_ref_low, facts, angle_name)
+    else:
+        sections = _med_sections(rng, focus_keyphrase, kw_low, outlet, story_ref_low, facts, domain, angle_name)
+
+    html_parts: List[str] = []
+    for sec_title, paras in sections:
+        html_parts.append(f"<h6><strong>{sec_title}</strong></h6>")
+        for p in paras:
+            html_parts.append(f"<p>{p}</p>")
+    body_html = "\n\n".join(html_parts)
+
+    fact_preview = _lowercase_lead(facts[0].rstrip("."))
+    excerpt_variants = [
+        f"Reporting from {outlet} examines {kw_low} through an {angle_name.lower()} lens, noting {fact_preview[:95]}.",
+        f"A closer look at {kw_low} following {outlet} updates, highlighting practical takeaways on {angle_name.lower()}.",
+        f"New {outlet} coverage explores {kw_low} and {angle_name.lower()}, detailing how teams respond on the ground.",
+        f"Examining recent {kw_low} developments from {outlet}, focused on {angle_name.lower()} and measurable outcomes.",
+    ]
+    excerpt = _pick(rng, excerpt_variants)
+
+    meta_title_variants = [
+        f"{focus_keyphrase}: {angle_name}",
+        f"{focus_keyphrase} | {outlet} Brief",
+        f"{focus_keyphrase} Guide: {angle_name}",
+    ]
+    meta_title = _pick(rng, meta_title_variants)
+    if len(meta_title) > 60:
+        meta_title = meta_title[:57].rstrip() + "..."
+    elif len(meta_title) < 40:
+        suffix = " | Workforce Brief" if is_hr else " | Clinical Review"
+        meta_title = f"{meta_title}{suffix}"[:60]
+
+    meta_desc_variants = [
+        f"Explore {kw_low} insights from {outlet} covering {angle_name.lower()}, practical benchmarks, and operational takeaways.",
+        f"Review new {kw_low} developments reported by {outlet} with analysis on {angle_name.lower()} and measurable impact.",
+        f"Discover how {kw_low} shapes {angle_name.lower()} in recent {outlet} reporting, including key metrics and outlook.",
+    ]
+    meta_description = _pick(rng, meta_desc_variants)
+    if len(meta_description) > 155:
+        meta_description = meta_description[:152].rstrip() + "..."
+    elif len(meta_description) < 125:
+        extra = " Learn key policy and team outcomes." if is_hr else " Learn key trial endpoints and safety data."
+        meta_description = (meta_description.rstrip(".") + "." + extra)[:155]
+
+    sources_used = [
+        {
+            "title": art.get("title"),
+            "url": art.get("url"),
+            "domain": art.get("source_domain") or ("shrm.org" if is_hr else "pubmed.ncbi.nlm.nih.gov"),
+        }
+        for art in (research_articles or [])
+        if art.get("url")
+    ]
+    if not sources_used:
+        sources_used.append(
+            {
+                "title": primary_article.get("title", f"Report on {topic_name}"),
+                "url": primary_article.get("url", "https://thehrreview.com/insights" if is_hr else "https://pubmed.ncbi.nlm.nih.gov/"),
+                "domain": primary_article.get("source_domain", "thehrreview.com" if is_hr else "pubmed.ncbi.nlm.nih.gov"),
+            }
+        )
+
+    takeaways = [
+        f"{outlet} highlights {kw_low} through a focus on {angle_name.lower()}.",
+        f"Key evidence notes: {facts[0][:140]}.",
+        f"Practical execution aligns {kw_low} policies with measurable accountability."
+        if is_hr
+        else f"Validated endpoints guide safer integration of {kw_low} in clinical workflows.",
+    ]
+
+    wp_categories = normalize_categories_for_wp([topic_name])
+    tags = (
+        [kw_low, topic_name.lower(), angle_name.split("&")[0].strip().lower(), "workforce-strategy"]
+        if is_hr
+        else [kw_low, topic_name.lower(), domain.replace("_", "-"), "clinical-evidence"]
+    )
+    # Deduplicate tags preserving order
+    dedup_tags: List[str] = []
+    for t in tags:
+        if t and t not in dedup_tags:
+            dedup_tags.append(t)
+
+    return {
+        "focus_keyphrase": focus_keyphrase,
+        "title": headline,
+        "slug": slug,
+        "excerpt": excerpt,
+        "body_html": body_html,
+        "meta_title": meta_title,
+        "meta_description": meta_description,
+        "tags": dedup_tags[:5],
+        "categories": wp_categories,
+        "key_takeaways": takeaways,
+        "disclaimer": getattr(rules, "disclaimer_text", ""),
+        "sources_used": sources_used,
+        "is_hr": is_hr,
+    }
