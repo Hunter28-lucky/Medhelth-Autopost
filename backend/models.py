@@ -58,9 +58,9 @@ class ContentRule(Base):
     reading_level = Column(String(100), default="General Public (Clear, Accessible)")
     
     # Length & Structure
-    word_count_min = Column(Integer, default=450)
-    word_count_max = Column(Integer, default=520)
-    heading_structure = Column(String(255), default="<h6><strong>Heading Title</strong></h6>")
+    word_count_min = Column(Integer, default=550)
+    word_count_max = Column(Integer, default=800)
+    heading_structure = Column(String(255), default="<h5><strong>Heading Title</strong></h5>")
     
     # Components to include
     include_takeaways = Column(Boolean, default=False)

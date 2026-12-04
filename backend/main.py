@@ -67,14 +67,6 @@ async def seed_initial_data():
             session.add(primary_site)
             await session.commit()
             logger.info("Seeded Primary Managed Site #1: MedHealth Times.")
-        else:
-            # Auto-migrate legacy temporary Bluehost domain to production domain
-            if "sh012.global.temp.domains" in (primary_site.wp_url or ""):
-                primary_site.wp_url = "https://medhealthtimes.com"
-                if not primary_site.wp_api_key:
-                    primary_site.wp_api_key = settings.WORDPRESS_API_KEY
-                await session.commit()
-                logger.info("Auto-migrated Primary Managed Site #1 wp_url to https://medhealthtimes.com")
 
         # 1b. Ensure Managed Site #2 (The HR Review) exists
         hr_site_res = await session.execute(select(ManagedSite).where(ManagedSite.slug == "thehrreview"))
@@ -167,9 +159,9 @@ async def seed_initial_data():
                 is_active=True,
                 tone="Professional & Journalistic",
                 reading_level="General Public with High School Education",
-                word_count_min=450,
-                word_count_max=520,
-                heading_structure="<h6><strong>Heading Title</strong></h6>",
+                word_count_min=550,
+                word_count_max=800,
+                heading_structure="<h5><strong>Heading Title</strong></h5>",
                 include_takeaways=False,
                 include_faq=False,
                 include_disclaimer=False,
@@ -192,9 +184,9 @@ async def seed_initial_data():
                     is_active=True,
                     tone="Authoritative, Strategic & Professional",
                     reading_level="HR Executives, People Leaders & Business Professionals",
-                    word_count_min=450,
-                    word_count_max=520,
-                    heading_structure="<h6><strong>Heading Title</strong></h6>",
+                    word_count_min=550,
+                    word_count_max=800,
+                    heading_structure="<h5><strong>Heading Title</strong></h5>",
                     include_takeaways=False,
                     include_faq=False,
                     include_disclaimer=False,
@@ -373,9 +365,9 @@ async def create_managed_site(site_in: SiteCreate, db: AsyncSession = Depends(ge
         name=f"Publishing Rules for {new_site.name}",
         tone="Professional & Informative",
         reading_level="General Public (Clear, Accessible)",
-        word_count_min=450,
-        word_count_max=520,
-        heading_structure="<h6><strong>Heading Title</strong></h6>",
+        word_count_min=550,
+        word_count_max=800,
+        heading_structure="<h5><strong>Heading Title</strong></h5>",
         disclaimer_text=f"Disclaimer: This article on {new_site.name} is for informational purposes only.",
         style_guide_text="Maintain editorial accuracy and authoritative analysis.",
         auto_push_to_wp=new_site.auto_push_to_wp,
@@ -864,9 +856,9 @@ async def get_content_rules(site_id: Optional[int] = Query(1), db: AsyncSession 
             name=f"Publishing Rules for {site_title}",
             tone="Professional & Informative",
             reading_level="General Public (Clear, Accessible)",
-            word_count_min=450,
-            word_count_max=520,
-            heading_structure="<h6><strong>Heading Title</strong></h6>",
+            word_count_min=550,
+            word_count_max=800,
+            heading_structure="<h5><strong>Heading Title</strong></h5>",
             disclaimer_text=f"Disclaimer: This article on {site_title} is for informational purposes only.",
             style_guide_text="Maintain editorial accuracy and authoritative analysis."
         )
@@ -1594,6 +1586,206 @@ async def download_wordpress_plugin():
         filename="pulse-content-sync.zip",
         media_type="application/zip"
     )
+
+@app.get("/api/system/export-backup", dependencies=[Depends(require_developer)])
+async def export_workspace_backup(db: AsyncSession = Depends(get_db)):
+    """Export all managed sites, content rules, and isolated topic catalogs so manual configuration is never lost across deploys."""
+    sites_res = await db.execute(select(ManagedSite).order_by(ManagedSite.id.asc()))
+    sites = sites_res.scalars().all()
+    exported_sites = []
+    for s in sites:
+        rules_res = await db.execute(select(ContentRule).where(ContentRule.site_id == s.id))
+        rules_list = rules_res.scalars().all()
+        topics_res = await db.execute(select(Topic).where(Topic.site_id == s.id).order_by(Topic.id.asc()))
+        topics_list = topics_res.scalars().all()
+        exported_sites.append({
+            "id": s.id,
+            "name": s.name,
+            "slug": s.slug,
+            "wp_url": s.wp_url,
+            "wp_api_key": s.wp_api_key,
+            "description": s.description,
+            "is_active": s.is_active,
+            "auto_push_to_wp": s.auto_push_to_wp,
+            "is_scheduler_enabled": s.is_scheduler_enabled,
+            "schedule_interval_hours": s.schedule_interval_hours,
+            "rules": [
+                {
+                    "name": r.name,
+                    "is_active": r.is_active,
+                    "tone": r.tone,
+                    "reading_level": r.reading_level,
+                    "word_count_min": r.word_count_min,
+                    "word_count_max": r.word_count_max,
+                    "heading_structure": r.heading_structure,
+                    "include_takeaways": r.include_takeaways,
+                    "include_faq": r.include_faq,
+                    "include_disclaimer": r.include_disclaimer,
+                    "include_quotes": r.include_quotes,
+                    "include_sources": r.include_sources,
+                    "disclaimer_text": r.disclaimer_text,
+                    "style_guide_text": r.style_guide_text,
+                    "style_reference_sample": r.style_reference_sample,
+                    "auto_push_to_wp": r.auto_push_to_wp,
+                    "enforce_yoast_green": r.enforce_yoast_green,
+                }
+                for r in rules_list
+            ],
+            "topics": [
+                {
+                    "name": t.name,
+                    "keywords": t.keywords or [t.name],
+                    "weight": t.weight,
+                    "is_active": t.is_active,
+                    "domain_whitelist": t.domain_whitelist or [],
+                    "domain_blocklist": t.domain_blocklist or [],
+                    "lookback_days": t.lookback_days,
+                }
+                for t in topics_list
+            ],
+        })
+    return {
+        "version": 1,
+        "exported_at": datetime.datetime.utcnow().isoformat() + "Z",
+        "sites": exported_sites,
+    }
+
+@app.post("/api/system/import-backup", dependencies=[Depends(require_developer)])
+async def import_workspace_backup(
+    payload: Dict[str, Any] = Body(...),
+    db: AsyncSession = Depends(get_db),
+):
+    """Idempotently restore/merge managed sites, rules, and topics from a JSON backup without erasing other sites."""
+    sites_payload = payload.get("sites")
+    if not isinstance(sites_payload, list):
+        raise HTTPException(status_code=400, detail="Backup payload must include a 'sites' list.")
+
+    sites_synced = 0
+    topics_synced = 0
+    rules_synced = 0
+
+    for item in sites_payload:
+        slug = (item.get("slug") or "").strip().lower()
+        name = (item.get("name") or "").strip()
+        if not slug or not name:
+            continue
+
+        res = await db.execute(select(ManagedSite).where(ManagedSite.slug == slug))
+        site_obj = res.scalars().first()
+        if site_obj:
+            site_obj.name = name
+            if item.get("wp_url"):
+                site_obj.wp_url = item["wp_url"]
+            if item.get("wp_api_key"):
+                site_obj.wp_api_key = item["wp_api_key"]
+            if item.get("description") is not None:
+                site_obj.description = item["description"]
+            for bfield in ["is_active", "auto_push_to_wp", "is_scheduler_enabled"]:
+                if bfield in item:
+                    setattr(site_obj, bfield, bool(item[bfield]))
+            if "schedule_interval_hours" in item and item["schedule_interval_hours"]:
+                site_obj.schedule_interval_hours = int(item["schedule_interval_hours"])
+        else:
+            site_obj = ManagedSite(
+                name=name,
+                slug=slug,
+                wp_url=(item.get("wp_url") or "").strip(),
+                wp_api_key=(item.get("wp_api_key") or "").strip(),
+                description=item.get("description") or "",
+                is_active=bool(item.get("is_active", True)),
+                auto_push_to_wp=bool(item.get("auto_push_to_wp", False)),
+                is_scheduler_enabled=bool(item.get("is_scheduler_enabled", False)),
+                schedule_interval_hours=int(item.get("schedule_interval_hours") or 6),
+            )
+            db.add(site_obj)
+            await db.flush()
+        sites_synced += 1
+
+        for r_item in item.get("rules") or []:
+            r_res = await db.execute(select(ContentRule).where(ContentRule.site_id == site_obj.id))
+            rule_obj = r_res.scalars().first()
+            if rule_obj:
+                for field in [
+                    "name", "tone", "reading_level", "heading_structure",
+                    "disclaimer_text", "style_guide_text", "style_reference_sample"
+                ]:
+                    if field in r_item and r_item[field] is not None:
+                        setattr(rule_obj, field, r_item[field])
+                for ifield in ["word_count_min", "word_count_max"]:
+                    if ifield in r_item and r_item[ifield] is not None:
+                        setattr(rule_obj, ifield, int(r_item[ifield]))
+                for bfield in [
+                    "is_active", "include_takeaways", "include_faq", "include_disclaimer",
+                    "include_quotes", "include_sources", "auto_push_to_wp", "enforce_yoast_green"
+                ]:
+                    if bfield in r_item:
+                        setattr(rule_obj, bfield, bool(r_item[bfield]))
+            else:
+                rule_obj = ContentRule(
+                    site_id=site_obj.id,
+                    name=r_item.get("name") or f"Publishing Rules for {site_obj.name}",
+                    is_active=bool(r_item.get("is_active", True)),
+                    tone=r_item.get("tone") or "Professional & Informative",
+                    reading_level=r_item.get("reading_level") or "General Public (Clear, Accessible)",
+                    word_count_min=int(r_item.get("word_count_min") or 550),
+                    word_count_max=int(r_item.get("word_count_max") or 800),
+                    heading_structure=r_item.get("heading_structure") or "<h5><strong>Heading Title</strong></h5>",
+                    include_takeaways=bool(r_item.get("include_takeaways", False)),
+                    include_faq=bool(r_item.get("include_faq", False)),
+                    include_disclaimer=bool(r_item.get("include_disclaimer", False)),
+                    include_quotes=bool(r_item.get("include_quotes", False)),
+                    include_sources=bool(r_item.get("include_sources", True)),
+                    disclaimer_text=r_item.get("disclaimer_text") or "",
+                    style_guide_text=r_item.get("style_guide_text") or "",
+                    style_reference_sample=r_item.get("style_reference_sample") or "",
+                    auto_push_to_wp=bool(r_item.get("auto_push_to_wp", False)),
+                    enforce_yoast_green=bool(r_item.get("enforce_yoast_green", True)),
+                )
+                db.add(rule_obj)
+            rules_synced += 1
+
+        existing_topics_res = await db.execute(select(Topic).where(Topic.site_id == site_obj.id))
+        by_name = {t.name.strip().lower(): t for t in existing_topics_res.scalars().all()}
+        for t_item in item.get("topics") or []:
+            t_name = (t_item.get("name") or "").strip()
+            if not t_name:
+                continue
+            existing_t = by_name.get(t_name.lower())
+            if existing_t:
+                if t_item.get("keywords"):
+                    existing_t.keywords = t_item["keywords"]
+                if "is_active" in t_item:
+                    existing_t.is_active = bool(t_item["is_active"])
+                if t_item.get("weight") is not None:
+                    existing_t.weight = int(t_item["weight"])
+                if t_item.get("lookback_days") is not None:
+                    existing_t.lookback_days = int(t_item["lookback_days"])
+                if t_item.get("domain_whitelist") is not None:
+                    existing_t.domain_whitelist = t_item["domain_whitelist"]
+                if t_item.get("domain_blocklist") is not None:
+                    existing_t.domain_blocklist = t_item["domain_blocklist"]
+            else:
+                new_t = Topic(
+                    site_id=site_obj.id,
+                    name=t_name,
+                    keywords=t_item.get("keywords") or [t_name],
+                    weight=int(t_item.get("weight") or 5),
+                    is_active=bool(t_item.get("is_active", True)),
+                    domain_whitelist=t_item.get("domain_whitelist") or [],
+                    domain_blocklist=t_item.get("domain_blocklist") or [],
+                    lookback_days=int(t_item.get("lookback_days") or 7),
+                )
+                db.add(new_t)
+                by_name[t_name.lower()] = new_t
+            topics_synced += 1
+
+    await db.commit()
+    return {
+        "status": "success",
+        "sites_synced": sites_synced,
+        "rules_synced": rules_synced,
+        "topics_synced": topics_synced,
+    }
 
 # ==============================================================================
 # STATIC FRONTEND SERVING (SINGLE-PORT HOSTING & CLOUD DEPLOYMENT)

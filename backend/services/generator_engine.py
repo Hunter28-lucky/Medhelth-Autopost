@@ -7,6 +7,7 @@ from bs4 import BeautifulSoup
 from backend.models import ContentRule
 from backend.config import settings
 from backend.services.openrouter_client import OpenRouterClient
+from backend.services.procedural_writer import strip_editorial_colons, _normalize_acronyms
 from backend.services.wp_client import normalize_categories_for_wp
 
 logger = logging.getLogger("publisher.generator")
@@ -14,24 +15,25 @@ logger = logging.getLogger("publisher.generator")
 def clean_semantic_post_html(html_content: str) -> str:
     """
     Normalizes article HTML strictly to the WordPress Classic Editor standard:
-    - Headings strictly formatted as <h6><strong>Subheading Title</strong></h6> (Classic Editor breadcrumb 'H6 » STRONG').
-    - Body content in clean <p>...</p> tags.
+    - Headings strictly formatted as <h5><strong>Subheading Title</strong></h5> (Classic Editor breadcrumb 'H5 » STRONG').
+    - Body content in clean <p>...</p> tags with zero editorial colons (:).
     - Strips all callout boxes (div.key-takeaways, etc.), FAQ items, blockquotes, and disclaimers from the body.
     - Strips any wrapper divs and inline styles.
     """
     if not html_content:
         return ""
     soup = BeautifulSoup(html_content, "html.parser")
-    
+    from bs4 import NavigableString
+
     # 1. Remove blockquotes
     for b in list(soup.find_all("blockquote")):
         b.decompose()
-        
+
     # 2. Remove unwanted callout boxes, FAQ divs, disclaimer divs by class
     for el in list(soup.find_all(class_=re.compile(r"key-takeaways|takeaways|faq|disclaimer|medical-disclaimer", re.I))):
         el.decompose()
 
-    # 3. Remove unwanted headings (FAQ, Takeaways, Disclaimer) and normalize legitimate headings
+    # 3. Remove unwanted headings (FAQ, Takeaways, Disclaimer) and normalize legitimate headings to H5
     for h in list(soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6"])):
         if h.parent is None:
             continue
@@ -40,13 +42,13 @@ def clean_semantic_post_html(html_content: str) -> str:
         if any(bad in htext_lower for bad in ["key takeaway", "frequently asked", "medical disclaimer", "disclaimer"]):
             h.decompose()
         else:
-            new_h = soup.new_tag("h6")
+            new_h = soup.new_tag("h5")
             new_strong = soup.new_tag("strong")
-            new_strong.string = htext
+            new_strong.string = strip_editorial_colons(_normalize_acronyms(htext), is_title=True)
             new_h.append(new_strong)
             h.replace_with(new_h)
 
-    # 4. Clean paragraphs and remove disclaimer paragraphs
+    # 4. Clean paragraphs, strip editorial colons from text nodes, and remove disclaimer paragraphs
     for p in list(soup.find_all("p")):
         if p.parent is None:
             continue
@@ -56,8 +58,13 @@ def clean_semantic_post_html(html_content: str) -> str:
             p.decompose()
         else:
             p.attrs = {}
+            for node in list(p.descendants):
+                if isinstance(node, NavigableString):
+                    cleaned = strip_editorial_colons(_normalize_acronyms(str(node)), is_title=False)
+                    if cleaned != str(node):
+                        node.replace_with(NavigableString(cleaned))
 
-    # 5. Unwrap all remaining divs (leaving only semantic h6/strong and p)
+    # 5. Unwrap all remaining divs (leaving only semantic h5/strong and p)
     while soup.find("div"):
         div = soup.find("div")
         div.unwrap()
@@ -65,6 +72,20 @@ def clean_semantic_post_html(html_content: str) -> str:
     result = str(soup).strip()
     result = re.sub(r"\n\s*\n+", "\n\n", result)
     return result
+
+
+def _sanitize_draft_editorial_fields(res: Dict[str, Any]) -> Dict[str, Any]:
+    """Strip editorial colons and normalize acronyms across metadata fields without altering URLs."""
+    for key, is_title in [("title", True), ("meta_title", True), ("meta_description", False), ("excerpt", False)]:
+        if isinstance(res.get(key), str) and res[key].strip():
+            res[key] = strip_editorial_colons(_normalize_acronyms(res[key]), is_title=is_title)
+    if isinstance(res.get("key_takeaways"), list):
+        res["key_takeaways"] = [
+            strip_editorial_colons(_normalize_acronyms(str(t)), is_title=False)
+            for t in res["key_takeaways"]
+            if str(t).strip()
+        ]
+    return res
 
 class ContentGenerator:
     def __init__(
@@ -138,6 +159,10 @@ class ContentGenerator:
             )
         grounding_text = "\n---\n".join(research_context)
 
+        target_min = int(getattr(rules, "word_count_min", None) or 550)
+        target_max = int(getattr(rules, "word_count_max", None) or 800)
+        target_mid = (target_min + target_max) // 2
+
         if mode == "hr":
             target_pub = site_name or "The HR Review"
             system_prompt = (
@@ -149,13 +174,14 @@ class ContentGenerator:
                 "cite specific metrics, percentages, or survey findings from the sources, and ground the lead sentence in actual facts. "
                 "NEVER use generic placeholder phrases.\n"
                 "2. ZERO PLAGIARISM: Do not copy phrases or verbatim sentences from sources. Synthesize and write in fresh, original prose.\n"
-                "3. PURE SEMANTIC WORDPRESS HTML (H6 STRONG HEADINGS): Every section header MUST be formatted strictly as: "
-                "<h6><strong>Subheading Title</strong></h6> and body paragraphs as <p>Paragraph text.</p>. "
-                "Do NOT use <h2>, <h3>, <div> tags, inline style attributes, artificial callout boxes, blockquotes, or FAQ accordions inside body_html. "
-                "Keep the HTML completely clean and editorial, perfectly formatted for the WordPress Classic editor (matching 'H6 » STRONG' style).\n"
-                "4. 5-6 SECTION ARCHITECTURE (Target 450-520 words total, matching ~480 words exact WordPress standard):\n"
-                "   - 5 to 6 concise sections with 1 to 3 short paragraphs each (2-3 sentences per paragraph, 30-50 words).\n"
-                "5. OUTPUT FORMAT: Respond ONLY with a valid JSON object matching the requested schema. No markdown formatting outside the JSON."
+                "3. PURE SEMANTIC WORDPRESS HTML (H5 STRONG HEADINGS): Every section header MUST be formatted strictly as: "
+                "<h5><strong>Subheading Title</strong></h5> and body paragraphs as <p>Paragraph text.</p>. "
+                "Do NOT use <h2>, <h3>, <h6>, <div> tags, inline style attributes, artificial callout boxes, blockquotes, or FAQ accordions inside body_html. "
+                "Keep the HTML completely clean and editorial, perfectly formatted for the WordPress Classic editor (matching 'H5 » STRONG' style).\n"
+                f"4. 7-9 SECTION ARCHITECTURE (Target {target_min}-{target_max} words total, aiming around {target_mid} words):\n"
+                "   - 7 to 9 concise sections with 2 to 3 short paragraphs each (2-3 sentences per paragraph, 30-50 words).\n"
+                "5. NO COLONS & CLEAN ACRONYMS: NEVER use colons (:) anywhere in title, excerpt, meta_title, meta_description, subheadings, or body_html paragraphs. Write complete prose using commas or dashes instead. Keep acronyms uppercase (AI, AR, VR, HR, IT, API).\n"
+                "6. OUTPUT FORMAT: Respond ONLY with a valid JSON object matching the requested schema. No markdown formatting outside the JSON."
             )
             focus_examples = "'Applicant Tracking Systems', 'Employee Retention Strategies', 'AI Workforce Automation', 'Hybrid Workplace Policy', 'Payroll Tax Compliance'"
         elif mode == "tech_business":
@@ -168,13 +194,14 @@ class ContentGenerator:
                 "You MUST state the real development, name the organization, standard, or publication outlet reported in the sources, "
                 "cite concrete metrics, percentages, or policy facts from the sources, and ground the lead sentence in actual facts.\n"
                 "2. ZERO PLAGIARISM: Do not copy phrases or verbatim sentences from sources. Synthesize and write in fresh, original prose.\n"
-                "3. PURE SEMANTIC WORDPRESS HTML (H6 STRONG HEADINGS): Every section header MUST be formatted strictly as: "
-                "<h6><strong>Subheading Title</strong></h6> and body paragraphs as <p>Paragraph text.</p>. "
-                "Do NOT use <h2>, <h3>, <div> tags, inline style attributes, artificial callout boxes, blockquotes, or FAQ accordions inside body_html. "
-                "Keep the HTML completely clean and editorial, perfectly formatted for the WordPress Classic editor (matching 'H6 » STRONG' style).\n"
-                "4. 5-6 SECTION ARCHITECTURE (Target 450-520 words total, matching ~480 words exact WordPress standard):\n"
-                "   - 5 to 6 concise sections with 1 to 3 short paragraphs each (2-3 sentences per paragraph, 30-50 words).\n"
-                "5. OUTPUT FORMAT: Respond ONLY with a valid JSON object matching the requested schema. No markdown formatting outside the JSON."
+                "3. PURE SEMANTIC WORDPRESS HTML (H5 STRONG HEADINGS): Every section header MUST be formatted strictly as: "
+                "<h5><strong>Subheading Title</strong></h5> and body paragraphs as <p>Paragraph text.</p>. "
+                "Do NOT use <h2>, <h3>, <h6>, <div> tags, inline style attributes, artificial callout boxes, blockquotes, or FAQ accordions inside body_html. "
+                "Keep the HTML completely clean and editorial, perfectly formatted for the WordPress Classic editor (matching 'H5 » STRONG' style).\n"
+                f"4. 7-9 SECTION ARCHITECTURE (Target {target_min}-{target_max} words total, aiming around {target_mid} words):\n"
+                "   - 7 to 9 concise sections with 2 to 3 short paragraphs each (2-3 sentences per paragraph, 30-50 words).\n"
+                "5. NO COLONS & CLEAN ACRONYMS: NEVER use colons (:) anywhere in title, excerpt, meta_title, meta_description, subheadings, or body_html paragraphs. Write complete prose using commas or dashes instead. Keep acronyms uppercase (AI, AR, VR, IT, GRC, API, SLA).\n"
+                "6. OUTPUT FORMAT: Respond ONLY with a valid JSON object matching the requested schema. No markdown formatting outside the JSON."
             )
             focus_examples = "'Zero Trust Architecture', 'AI Governance Policy', 'Cloud Cost Optimization', 'Third Party Risk', 'Enterprise Cyber Resilience'"
         else:
@@ -187,13 +214,14 @@ class ContentGenerator:
                 "cite specific cohort sizes, percentages, or trial outcomes from the sources, and ground the lead sentence in actual facts. "
                 "NEVER use generic placeholder phrases like 'represents a specialized healthcare development'.\n"
                 "2. ZERO PLAGIARISM: Do not copy phrases or verbatim sentences from sources. Synthesize and write in fresh, original prose.\n"
-                "3. PURE SEMANTIC WORDPRESS HTML (H6 STRONG HEADINGS): Every section header MUST be formatted strictly as: "
-                "<h6><strong>Subheading Title</strong></h6> and body paragraphs as <p>Paragraph text.</p>. "
-                "Do NOT use <h2>, <h3>, <div> tags, inline style attributes, artificial callout boxes, blockquotes, or FAQ accordions inside body_html. "
-                "Keep the HTML completely clean and editorial, perfectly formatted for the WordPress Classic editor (matching 'H6 » STRONG' style).\n"
-                "4. 5-6 SECTION ARCHITECTURE (Target 450-520 words total, matching ~480 words exact WordPress standard):\n"
-                "   - 5 to 6 concise sections with 1 to 3 short paragraphs each (2-3 sentences per paragraph, 30-50 words).\n"
-                "5. OUTPUT FORMAT: Respond ONLY with a valid JSON object matching the requested schema. No markdown formatting outside the JSON."
+                "3. PURE SEMANTIC WORDPRESS HTML (H5 STRONG HEADINGS): Every section header MUST be formatted strictly as: "
+                "<h5><strong>Subheading Title</strong></h5> and body paragraphs as <p>Paragraph text.</p>. "
+                "Do NOT use <h2>, <h3>, <h6>, <div> tags, inline style attributes, artificial callout boxes, blockquotes, or FAQ accordions inside body_html. "
+                "Keep the HTML completely clean and editorial, perfectly formatted for the WordPress Classic editor (matching 'H5 » STRONG' style).\n"
+                f"4. 7-9 SECTION ARCHITECTURE (Target {target_min}-{target_max} words total, aiming around {target_mid} words):\n"
+                "   - 7 to 9 concise sections with 2 to 3 short paragraphs each (2-3 sentences per paragraph, 30-50 words).\n"
+                "5. NO COLONS & CLEAN ACRONYMS: NEVER use colons (:) anywhere in title, excerpt, meta_title, meta_description, subheadings, or body_html paragraphs. Write complete prose using commas or dashes instead. Keep medical/tech acronyms uppercase (AI, MRI, FDA, ICU, EHR).\n"
+                "6. OUTPUT FORMAT: Respond ONLY with a valid JSON object matching the requested schema. No markdown formatting outside the JSON."
             )
             focus_examples = "'Linked-Color Imaging', 'Endoscopic Cancer Screening', 'Clinical AI Screening', 'Gastric Detection Model'"
 
@@ -202,18 +230,19 @@ TOPIC CATEGORY: {topic_name}
 
 CONTENT RULES & CONFIGURATION:
 - Tone/Voice: {rules.tone}
-- Target Word Count: 450 to 520 words (5-6 sections, 1-3 short paragraphs each, ~480 words total)
-- Heading Structure: Exactly 5-6 clean <h6><strong>Subheading</strong></h6> sections (No custom styled divs, no h2, no inline CSS)
+- Target Word Count: {target_min} to {target_max} words (7-9 sections, 2-3 short paragraphs each, ~{target_mid} words total)
+- Heading Structure: Exactly 7-9 clean <h5><strong>Subheading</strong></h5> sections (No custom styled divs, no h2, no h6, no inline CSS)
 - Target Audience & Reading Level: {rules.reading_level}
 - Style Guide Directives: {rules.style_guide_text}
 - Mandatory Disclaimer Text: {rules.disclaimer_text}
+- Punctuation Rule: NEVER put colons (:) anywhere in the headline, meta description, excerpt, subheadings, or body paragraphs.
 
 CRITICAL YOAST SEO & READABILITY DIRECTIVES (MUST ACHIEVE ALL GREEN BULLETS):
 1. Choose a clear 2-4 word FOCUS KEYPHRASE (e.g. {focus_examples}).
 2. Placement: You MUST include the exact focus keyphrase in:
    - The SEO title / headline (frontloaded near the beginning)
    - The very first sentence of the lead paragraph
-   - At least two <h6><strong> subheadings
+   - At least two <h5><strong> subheadings
    - The meta description (strictly 135 to 155 characters)
    - The URL slug (kebab-case)
    - The concluding summary paragraph
@@ -265,9 +294,9 @@ Please generate a complete, structured JSON response with the following keys:
   "title": "Compelling, accurate H1 title (avoid clickbait)",
   "slug": "kebab-case-slug-containing-focus-keyphrase",
   "excerpt": "A concise 2-sentence executive summary (under 160 characters)",
-  "body_html": "Full article formatted strictly with clean <h6><strong>Subheading</strong></h6> headings and <p> paragraph tags across 5-6 concise sections (strictly 450-520 words total). Do NOT include <h1>, <h2>, <div>, or inline style attributes in body_html.",
-  "meta_title": "SEO Title (45-60 characters, keyword frontloaded)",
-  "meta_description": "Compelling Meta Description (strictly 135-155 characters) containing the focus keyphrase",
+  "body_html": "Full article formatted strictly with clean <h5><strong>Subheading</strong></h5> headings and <p> paragraph tags across 7-9 concise sections (strictly """ + f"{target_min}-{target_max}" + """ words total, NO colons ':'). Do NOT include <h1>, <h2>, <h6>, <div>, or inline style attributes in body_html.",
+  "meta_title": "SEO Title (45-60 characters, keyword frontloaded, NO colons ':')",
+  "meta_description": "Compelling Meta Description (strictly 135-155 characters) containing the focus keyphrase and NO colons ':'",
   "tags": ["tag1", "tag2", "tag3", "tag4"],
   "categories": [""" + f'"{topic_name}"' + """],
   "key_takeaways": ["Takeaway 1", "Takeaway 2", "Takeaway 3"],
@@ -291,10 +320,11 @@ CRITICAL: Output ONLY the raw JSON object starting directly with '{'. Do not inc
                     system_prompt=system_prompt,
                     user_prompt=user_prompt,
                     temperature=llm_temp,
-                    max_tokens=2000
+                    max_tokens=2800
                 )
                 if isinstance(res, dict) and "body_html" in res:
                     res["body_html"] = clean_semantic_post_html(res["body_html"])
+                    _sanitize_draft_editorial_fields(res)
                     if res.get("focus_keyphrase") and res.get("title"):
                         res["slug"] = build_clean_slug(res["focus_keyphrase"], res.get("slug") or res["title"], topic_name)
                     res["is_hr"] = is_hr
@@ -314,7 +344,7 @@ CRITICAL: Output ONLY the raw JSON object starting directly with '{'. Do not inc
                 response = await asyncio.to_thread(
                     self.anthropic_client.messages.create,
                     model=self.anthropic_model,
-                    max_tokens=2000,
+                    max_tokens=2800,
                     system=system_prompt,
                     messages=[{"role": "user", "content": user_prompt}]
                 )
@@ -331,6 +361,7 @@ CRITICAL: Output ONLY the raw JSON object starting directly with '{'. Do not inc
                 parsed = json.loads(raw_text.strip())
                 if isinstance(parsed, dict) and "body_html" in parsed:
                     parsed["body_html"] = clean_semantic_post_html(parsed["body_html"])
+                    _sanitize_draft_editorial_fields(parsed)
                     if parsed.get("focus_keyphrase") and parsed.get("title"):
                         parsed["slug"] = build_clean_slug(parsed["focus_keyphrase"], parsed.get("slug") or parsed["title"], topic_name)
                     parsed["is_hr"] = is_hr

@@ -107,9 +107,9 @@ class ContentRuleBase(BaseModel):
     is_active: bool = True
     tone: Optional[str] = "Professional & Informative"
     reading_level: Optional[str] = "General Public (Clear, Accessible)"
-    word_count_min: Optional[int] = Field(450, ge=300)
-    word_count_max: Optional[int] = Field(520, le=5000)
-    heading_structure: Optional[str] = "<h6><strong>Heading Title</strong></h6>"
+    word_count_min: Optional[int] = Field(550, ge=300)
+    word_count_max: Optional[int] = Field(800, le=5000)
+    heading_structure: Optional[str] = "<h5><strong>Heading Title</strong></h5>"
     include_takeaways: Optional[bool] = False
     include_faq: Optional[bool] = False
     include_disclaimer: Optional[bool] = False

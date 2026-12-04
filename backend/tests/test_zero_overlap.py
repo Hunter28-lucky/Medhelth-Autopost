@@ -282,3 +282,65 @@ async def test_sites_test_connection_endpoint(monkeypatch):
         r2 = await ac.post("/api/settings/test-wordpress", json={"wordpress_url": "https://grctech.example.com", "wordpress_api_key": "xyz999"}, headers=headers)
         assert r2.status_code == 200
         assert ("https://grctech.example.com", "xyz999") in checked
+
+
+@pytest.mark.asyncio
+async def test_word_count_550_800_h5_headings_no_colons():
+    """Verify drafts hit 550-800 words, strictly use <h5><strong> headings, contain zero colons (:), and keep uppercase acronyms."""
+    from bs4 import BeautifulSoup
+    gen = ContentGenerator(openrouter_api_key="", anthropic_api_key="")
+    rule = ContentRule(site_id=3, name="CIO Tech Rules", word_count_min=550, word_count_max=800, heading_structure="<h5><strong>Heading Title</strong></h5>")
+
+    cases = [
+        ("ar vr", "CIOtechinsight", "tech_business", "AWE 2024: All the AR, VR and Haptic Experiences", "cnet.com", "Lumus and Avegant make components for glasses: Meta, Xreal, Samsung, Google or Lenovo?"),
+        ("Employee Retention", "The HR Review", "hr", "2026 Retention Benchmark: Hybrid Teams Outperform", "shrm.org", "Survey findings: 71% of employers expanded manager coaching programs."),
+        ("Cardiac AI", "MedHealth Times", "medical", "AI Echocardiography: Multi-Center Registry Results", "nejm.org", "Registry endpoints: sensitivity reached 94.2% across 3,100 patients."),
+    ]
+    for idx, (topic, site, mode, title, domain, claim) in enumerate(cases):
+        articles = [{
+            "title": title,
+            "url": f"https://{domain}/article-{idx}",
+            "source": domain,
+            "source_domain": domain,
+            "key_claims": [claim],
+        }]
+        draft = await gen.generate_draft(
+            topic_name=topic,
+            research_articles=articles,
+            rules=rule,
+            site_name=site,
+            angle_seed=idx + 5,
+            preserve_custom_categories=(mode == "tech_business"),
+        )
+        draft["domain_mode"] = mode
+        fixed = yoast_optimizer.auto_fix_post(draft)
+        plain_body = BeautifulSoup(fixed["body_html"], "html.parser").get_text(" ", strip=True)
+        wc = len(plain_body.split())
+
+        assert 550 <= wc <= 800, f"Word count {wc} outside 550-800 for {site}"
+        assert "<h5><strong>" in fixed["body_html"]
+        assert "<h6>" not in fixed["body_html"]
+        assert ":" not in fixed["title"], f"Colon leaked in title: {fixed['title']}"
+        assert ":" not in fixed["meta_title"], f"Colon leaked in meta_title: {fixed['meta_title']}"
+        assert ":" not in fixed["meta_description"], f"Colon leaked in meta_desc: {fixed['meta_description']}"
+        assert ":" not in fixed["excerpt"], f"Colon leaked in excerpt: {fixed['excerpt']}"
+        assert ":" not in plain_body, f"Colon leaked in body for {site}: {plain_body}"
+        assert "?." not in plain_body
+        if topic == "ar vr":
+            assert "Ar Vr" not in fixed["title"]
+            assert "AR VR" in fixed["title"]
+
+
+@pytest.mark.asyncio
+async def test_workspace_backup_export_endpoint():
+    """Verify developer-authenticated workspace backup export returns all managed sites cleanly."""
+    from httpx import AsyncClient, ASGITransport
+    from backend.main import app
+    from backend.services.auth_service import create_developer_token
+
+    headers = {"Authorization": f"Bearer {create_developer_token()}"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        r = await ac.get("/api/system/export-backup", headers=headers)
+        assert r.status_code == 200
+        payload = r.json()
+        assert "sites" in payload and len(payload["sites"]) >= 1

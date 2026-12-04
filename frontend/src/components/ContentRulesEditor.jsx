@@ -92,27 +92,27 @@ export default function ContentRulesEditor({ rules, siteName, onSaveRules }) {
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
             <div className="form-group">
-              <label className="form-label">Min Words: {formData.word_count_min || 800}</label>
+              <label className="form-label">Min Words: {formData.word_count_min || 550}</label>
               <input 
                 type="range" 
-                min="400" 
+                min="300" 
                 max="1500" 
-                step="50"
+                step="25"
                 className="range-slider"
-                value={formData.word_count_min || 800}
+                value={formData.word_count_min || 550}
                 onChange={e => handleChange('word_count_min', parseInt(e.target.value))}
               />
             </div>
 
             <div className="form-group">
-              <label className="form-label">Max Words: {formData.word_count_max || 1200}</label>
+              <label className="form-label">Max Words: {formData.word_count_max || 800}</label>
               <input 
                 type="range" 
-                min="800" 
+                min="550" 
                 max="3000" 
                 step="50"
                 className="range-slider"
-                value={formData.word_count_max || 1200}
+                value={formData.word_count_max || 800}
                 onChange={e => handleChange('word_count_max', parseInt(e.target.value))}
               />
             </div>
@@ -125,7 +125,7 @@ export default function ContentRulesEditor({ rules, siteName, onSaveRules }) {
               className="form-input" 
               value={formData.heading_structure || ''}
               onChange={e => handleChange('heading_structure', e.target.value)}
-              placeholder="H1 Title, 3-4 H2 Sections, H3 Sub-points"
+              placeholder="<h5><strong>Heading Title</strong></h5>"
             />
           </div>
         </div>

@@ -12,30 +12,27 @@ PulsePublish is a full-stack, multi-site automated publishing and intelligence p
 ┌────────────────────────────────────────────────────────────────────────┐
 │                    REACT MULTI-SITE CONTROL DASHBOARD                  │
 │           (Port 5173 / Single-Port Cloud Host on FastAPI '/')          │
-│   Site Switcher │ Topics (129) │ Content Rules │ Review Queue │ Logs   │
+│   Site Switcher │ Topics (241) │ Content Rules │ Review Queue │ Logs   │
 └───────────────────────────────────┬────────────────────────────────────┘
                                     │ REST API (/api/*) [SafeFetch Resilient]
                                     ▼
 ┌────────────────────────────────────────────────────────────────────────┐
 │                    FASTAPI ASYNCHRONOUS BACKEND (Port 8081)            │
 │  • Auth: Developer Password & HMAC-SHA256 Token (Krish Goswami)        │
-│  • Multi-Site Core: Isolated Site ID routing (MedHealth Times & HR Rev)│
-│  • Research Engine: PubMed/Europe PMC (Medical) & DDG HR News (Work)   │
-│  • AI Engine: OpenRouter Free Models Cascade (Zero API Cost)           │
-│  • Dedup Engine: Site-Scoped TF-IDF Scikit-Learn Cosine Similarity     │
-│  • Yoast SEO Engine: Self-Healing 100% Green Audit & Auto-Fixer        │
-│  • DB: SQLite (publisher.db) with site-isolated unique indexes         │
+│  • Multi-Site Core: Isolated Site ID routing (MedHealth/HR/CIOtech)    │
+│  • Research Engine: PubMed/Europe PMC (Med), DDG HR, DDG Tech/Biz      │
+│  • AI Engine: OpenRouter Free Cascade + 550–800w Procedural Fallback   │
+│  • Dedup Engine: Site-Scoped TF-IDF + Heading/Slug/Template Anti-Coll. │
+│  • Yoast SEO Engine: Self-Healing 100% Green Audit (<h5><strong>, No :)│
+│  • DB: SQLite (publisher.db) + JSON Backup Export/Restore Endpoints    │
 │  • Scheduler: APScheduler Background Cron Runner per Website           │
-└───────────────────┬────────────────────────────────┬───────────────────┘
-                    │ HTTP REST + X-Pulse-Sync-Key   │ HTTP REST + Key
-                    ▼                                ▼
-┌──────────────────────────────────────┐  ┌──────────────────────────────┐
-│  SITE 1: MedHealth Times             │  │  SITE 2: The HR Review       │
-│  • URL: ~ttprdsmy/medhealthtimes     │  │  • URL: https://thehrreview  │
-│  • Topics: 69 Medical Categories     │  │  • Topics: 60 HR Categories  │
-│  • Connector: Pulse Content Sync     │  │  • Connector: Pulse Content  │
-│  • Status: post_status = 'draft'     │  │  • Status: 'draft'           │
-└──────────────────────────────────────┘  └──────────────────────────────┘
+└───────────────┬──────────────────────┬───────────────────────┬─────────┘
+                ▼                      ▼                       ▼
+┌──────────────────────┐ ┌─────────────────────────┐ ┌─────────────────────────┐
+│ SITE 1 MedHealthTime │ │ SITE 2 The HR Review    │ │ SITE 3 CIOtechinsight   │
+│ • 69 Med Categories  │ │ • 60 HR Categories      │ │ • 112 Custom WP Cats    │
+│ • post_status='draft'│ │ • post_status='draft'   │ │ • https://ciotechinsight│
+└──────────────────────┘ └─────────────────────────┘ └─────────────────────────┘
 ```
 
 ---
@@ -51,7 +48,8 @@ PulsePublish is a full-stack, multi-site automated publishing and intelligence p
 | **Primary Free Model** | `inclusionai/ling-3.0-flash-sante:free` | `backend/config.py` |
 | **Site 1 (MedHealth Times)** | `http://sh012.global.temp.domains/~ttprdsmy/medhealthtimes` | ID 1, `managed_sites` |
 | **Site 2 (The HR Review)** | `https://thehrreview.com` | ID 2, `managed_sites` |
-| **WordPress API Sync Key** | `k60pRp6jNGAf9CdjexXHfsofXGqzlyoq` (Shared by both sites) | `backend/.env` / DB |
+| **Site 3 (CIOtechinsight)** | `https://ciotechinsight.com` (112 synced WP categories) | ID 3, `managed_sites` |
+| **WordPress API Sync Key** | `k60pRp6jNGAf9CdjexXHfsofXGqzlyoq` (Shared across connected sites) | `backend/.env` / DB |
 | **WordPress Headers** | `X-Pulse-Sync-Key` / `X-WP-AI-Key` | `backend/services/wp_client.py` |
 | **GitHub Repository** | `https://github.com/Hunter28-lucky/Medhelth-Autopost.git` | Remote `origin/main` |
 | **Render Cloud URL** | `https://anaya-web-post-ting-agent.onrender.com` | Render.com Docker Deploy |
@@ -76,23 +74,24 @@ web post/
 │   ├── config.py               # Pydantic-style system settings & defaults
 │   ├── database.py             # SQLite async engine, WAL mode, composite unique indexes
 │   ├── models.py               # ManagedSite, Topic, ContentRule, ResearchArticle, GeneratedPost, PipelineRun
-│   ├── publisher.db            # Seeded SQLite database (2 sites, 129 topics, isolated rules)
+│   ├── publisher.db            # Seeded SQLite database (3+ sites, 241 topics, isolated rules)
 │   ├── requirements.txt        # Python dependencies (includes lxml_html_clean)
 │   ├── schemas.py              # Defensively nullable Pydantic request/response schemas
 │   ├── seed_user_categories.py # Category seed scripts for MedHealth Times and The HR Review
-│   ├── main.py                 # FastAPI application routes, auth, static serving
+│   ├── main.py                 # FastAPI routes, auth, workspace backup/restore, static serving
 │   ├── services/
 │   │   ├── auth_service.py     # HMAC-SHA256 token issuance & validation
-│   │   ├── dedup_engine.py     # Scikit-Learn TF-IDF cosine similarity scoped strictly by site_id
-│   │   ├── free_search_provider.py # Smart domain-aware search routing (Medical vs HR/Workforce)
-│   │   ├── generator_engine.py # HR & Medical prompt builders, few-shot style cloner, OpenRouter router
+│   │   ├── dedup_engine.py     # Site-scoped TF-IDF + template/heading/slug anti-overlap engine
+│   │   ├── free_search_provider.py # 3-domain search routing (Medical vs HR/Workforce vs Tech/Biz)
+│   │   ├── generator_engine.py # 3-domain prompts, H5 cleanup, colon stripper, 550–800w target
+│   │   ├── procedural_writer.py# Combinatorial 550–800w zero-overlap writer (H5, no ':', acronyms)
 │   │   ├── openrouter_client.py# OpenRouter free cascade with robust JSON parser & token economics
 │   │   ├── pipeline.py         # 5-stage research -> AI -> Dedup -> Yoast -> WP engine with site isolation
 │   │   ├── research_engine.py  # Article crawler, trafilatura, key fact extractor
 │   │   ├── scheduler.py        # APScheduler background runner per site
 │   │   ├── search_providers.py # Provider factory (free_online, serpapi, newsapi)
-│   │   ├── wp_client.py        # WordPress REST API client with taxonomy lookup for all 60 HR categories
-│   │   └── yoast_optimizer.py  # Yoast SEO 28.4 compliance & auto-fix engine
+│   │   ├── wp_client.py        # WordPress REST client (HTTPS/301 POST preservation, custom cat support)
+│   │   └── yoast_optimizer.py  # Yoast SEO 28.4 compliance & self-healing H5/no-colon auto-fixer
 │   └── tests/                  # 14 Pytest test suites including multisite isolation (100% passing)
 ├── frontend/
 │   ├── dist/                   # Production React build (served by FastAPI at '/')
@@ -126,7 +125,13 @@ The system hosts multiple independent publications within a single unified backe
 2. **The HR Review (`site_id = 2`)**:
    - Target URL: `https://thehrreview.com`
    - Niche: Strategic Human Resources, workplace leadership, talent management, employee experience, and HR technology.
-   - Topics: 60 active HR categories (*Administration Management, AI in HR, Applicant Tracking Systems, Blogs, Change Management, Compensation Management, Corporate Advisory, Diversity and Inclusion Management, editors pick, Employee Benefits, Employee Communication, Employee Engagement, Employee Expense Management, Employee Experience Management, Employee Health Management, Employee Learning Management, Employee Monitoring, Employee Onboarding, Employee Performance Management, Employee Satisfaction Management, Employee Training, Employee Wellbeing, Employment Law, Employment Verification, Featured, Financial Wellness, Headline News, Hiring, Hiring and Onboarding, Hot this week, HR Reporting, Human Capital Management, Human Resource Management System, Human Resources Compliance, Insights, Labor Allocation, Labour Management, Must Read, News, Payroll Management, Payroll Tax, Performance Management, popular, Position Management, Pre Employment Screening, Press Release, Professional Employer Organization, Profile, Recruitment, Recruitment Process Outsourcing, Remote Work, Retirement, Talent Management, Time and Attendance Management, Top Stories, Trending, Uncategorized, Woman Leaders, Workforce Management, Xclusive Articles*).
+   - Topics: 60 active HR categories.
+3. **CIOtechinsight (`site_id = 3`)**:
+   - Target URL: `https://ciotechinsight.com`
+   - Niche: Enterprise IT, Cloud, Cybersecurity, AR/VR, AI, GRC, and digital leadership (`domain_mode = "tech_business"`).
+   - Topics: 112 WordPress-synced categories (preserved cleanly with `preserve_custom_categories=True`).
+4. **Custom Added Sites (`site_id >= 4`)**:
+   - Added seamlessly through **Manage Websites** with 1-click WordPress connection testing (`/api/sites/test-connection`), live WordPress category syncing (`POST /api/sites/{id}/sync-categories`), and auto-created isolated `ContentRule` defaults.
 
 ### B. Database Schema & Composite Unique Indexes
 - SQLite index `uq_topics_site_id_name ON topics (site_id, name)`:
@@ -140,11 +145,14 @@ The system hosts multiple independent publications within a single unified backe
 - **Deduplication Engine Isolation (`backend/services/dedup_engine.py`)**:
   - Both pre-generation URL/headline checks and post-generation Scikit-Learn TF-IDF cosine similarity checks are scoped strictly to `post.site_id == site_id`.
   - Articles from The HR Review are never compared against MedHealth Times articles, preventing false duplicate flags.
-- **Dedicated HR Procedural Generator (`backend/services/generator_engine.py`)**:
-  - Contains specialized HR prompts and a fallback procedural sandbox generator producing authoritative 460–510 word executive workplace journalism with zero medical terminology.
-- **WordPress Publishing Routing (`backend/services/pipeline.py` & `wp_client.py`)**:
-  - Pushes route dynamically to the target site's `wp_url`.
-  - `HR_KNOWN_CATEGORIES` and `HR_LOOKUP` ensure every HR post is tagged with its correct WordPress category on `thehrreview.com`.
+- **Dedicated 3-Domain Procedural & LLM Generators (`generator_engine.py` + `procedural_writer.py`)**:
+  - Supports `medical`, `hr`, and `tech_business` domain modes cleanly without medical leakage onto HR or enterprise sites.
+  - Strictly enforces **550–800 words**, **`<h5><strong>Heading Title</strong></h5>`** subheadings (Classic Editor `H5 » STRONG`), **zero editorial colons (`:`)** in titles, meta titles, meta descriptions, excerpts, headings, or post body paragraphs, and uppercase acronym normalization (`AI`, `AR`, `VR`, `HR`, `IT`, `GRC`, `API`).
+  - Anti-overlap variation engine chooses non-overlapping focus keyphrases, headline patterns, opening/middle/closing sections (`C(10, 7)` modules + topic-anchored paragraphs), and deduplicated slugs across consecutive posts.
+- **WordPress Publishing Routing (`backend/services/pipeline.py`, `wp_client.py`, `class-post-creator.php`)**:
+  - Pushes route dynamically to the target site's `wp_url` with HTTP->HTTPS 301 redirect POST preservation (`allow_redirects=False` re-POST).
+  - Custom sites (`site_id not in (1, 2)`) pass `preserve_custom=True` so WP categories map 1-to-1 instead of forcing medical normalization.
+  - `Pulse Content Sync` WordPress plugin normalizes headings strictly to `<h5><strong>...</strong></h5>` and creates drafts (`post_status => 'draft'`).
 
 ---
 
@@ -184,7 +192,14 @@ The system hosts multiple independent publications within a single unified backe
 
 ---
 
-## 6. Solved Gotchas & Important Lessons
+## 6. Mandatory Data Persistence Rule & Solved Gotchas
+
+> [!IMPORTANT]
+> **NEVER OVERWRITE USER'S LIVE WEBSITE OR SETTINGS CHANGES**
+> Render's free plan uses ephemeral container storage seeded on deploy from `backend/publisher.db` in Git.
+> - **Before every push/deploy**: Sync any manually added websites, synced categories/topics, `content_rules`, or settings from the live Render backend (`https://anaya-web-post-ting-agent.onrender.com/api/system/export-backup` or `/api/sites` + `/api/topics`) into local `backend/publisher.db` BEFORE committing and pushing to `origin/main` so manual changes (e.g., `CIOtechinsight` Site #3, custom topics, rules, keys) are NEVER wiped out!
+> - **Never clobber manual DB records on startup**: `seed_initial_data()` and `_migrate_sqlite_schema()` must only insert missing defaults or upgrade untouched legacy rule values (`450/520`, `<h6>`), never overwrite existing user-configured `wp_url`, `wp_api_key`, site settings, or custom site categories.
+> - **Dashboard Backup/Restore**: Users can export and re-import their complete workspace configuration anytime via Settings -> **Workspace Backup & Restore** (`GET /api/system/export-backup`, `POST /api/system/import-backup`).
 
 1. **Pydantic v2 Nullable DB Fields**:
    - Pydantic v2 raises `ValidationError` when an existing DB column is `NULL` unless the field is explicitly `Optional[T] = None` or has a default factory.
@@ -196,6 +211,10 @@ The system hosts multiple independent publications within a single unified backe
    - When multiple sites share category names (e.g. "Featured", "Trending"), global unique indexes on `topics(name)` cause SQLite `IntegrityError`. Always use composite unique index `(site_id, name)`.
 4. **GitHub Push Protection (Secret Scanning)**:
    - Never commit raw plaintext API keys (e.g. `sk-or-v1-...`) to Git. Keep secrets in `backend/.env` (which is git-ignored) and use `sync: false` in `render.yaml`.
+5. **Recent Changes Log (Dec 2026)**:
+   - Upgraded multi-site management UI (`SiteManager.jsx`, `SystemSettings.jsx`) with seamless add/edit/test-connection, 1-click WordPress category sync, and JSON workspace backup/restore.
+   - Fixed zero-overlap variation across consecutive posts (`procedural_writer.py`, `dedup_engine.py`).
+   - Updated target article length to **550–800 words**, subheadings from `<h6><strong>` to **`<h5><strong>`**, stripped all editorial colons (`:`) from titles/meta/excerpts/headings/body text, fixed `?.` punctuation and acronym casing (`AR VR`), and synced Render live Site #3 (`CIOtechinsight`, 112 topics) cleanly into `backend/publisher.db`.
 
 ---
 

@@ -374,8 +374,8 @@ def test_the_hr_review_sandbox_generator():
         site_id=2,
         name="Publishing Rules for The HR Review",
         tone="Authoritative, Strategic & Professional",
-        word_count_min=450,
-        word_count_max=520,
+        word_count_min=550,
+        word_count_max=800,
         disclaimer_text="Disclaimer: This article on The HR Review is for informational purposes only.",
         style_guide_text="Maintain authoritative HR journalism."
     )
@@ -396,7 +396,7 @@ def test_the_hr_review_sandbox_generator():
     )
 
     assert "Applicant Tracking Systems" in draft["title"]
-    assert "<h6><strong>" in draft["body_html"]
+    assert "<h5><strong>" in draft["body_html"]
     assert "clinical trial" not in draft["body_html"].lower()
     assert "patient" not in draft["body_html"].lower()
     assert "oncology" not in draft["body_html"].lower()

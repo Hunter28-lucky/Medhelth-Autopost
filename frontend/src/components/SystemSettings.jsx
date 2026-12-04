@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { 
   Globe, Shield, Save, CheckCircle2, AlertCircle, RefreshCw, 
-  Download, Sparkles, Cpu, DollarSign, TrendingUp, Calculator, ChevronDown, Eye
+  Download, Upload, Database, Sparkles, Cpu, DollarSign, TrendingUp, Calculator, ChevronDown, Eye
 } from 'lucide-react';
 import { authFetch } from '../apiClient';
 import SiteInspectorModal from './SiteInspectorModal';
@@ -20,6 +20,52 @@ export default function SystemSettings({ settings, onSaveSettings, selectedSiteI
   const [isTestingOpenRouter, setIsTestingOpenRouter] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [backupStatus, setBackupStatus] = useState(null);
+
+  const handleExportBackup = async () => {
+    try {
+      setBackupStatus({ type: 'info', text: 'Exporting sites, topics, and rules...' });
+      const res = await authFetch('/api/system/export-backup');
+      if (!res.ok) throw new Error('Backup export failed');
+      const data = await res.json();
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `pulsepublish-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setBackupStatus({ type: 'success', text: `Exported ${(data.sites || []).length} website(s) cleanly.` });
+    } catch (err) {
+      setBackupStatus({ type: 'error', text: err.message || 'Export failed' });
+    }
+  };
+
+  const handleImportBackup = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      setBackupStatus({ type: 'info', text: 'Restoring backup...' });
+      const res = await authFetch('/api/system/import-backup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(parsed),
+      });
+      if (!res.ok) throw new Error('Backup import failed');
+      const data = await res.json();
+      setBackupStatus({
+        type: 'success',
+        text: `Restored ${data.sites_synced} site(s), ${data.topics_synced} topic(s), and ${data.rules_synced} rule(s).`,
+      });
+      if (onRefresh) onRefresh();
+    } catch (err) {
+      setBackupStatus({ type: 'error', text: err.message || 'Invalid backup file' });
+    } finally {
+      e.target.value = '';
+    }
+  };
 
   useEffect(() => {
     if (settings) {
@@ -1138,6 +1184,34 @@ export default function SystemSettings({ settings, onSaveSettings, selectedSiteI
               </span>
             </div>
           </div>
+        </div>
+
+        {/* Workspace Backup & Restore */}
+        <div className="glass-card" style={{ padding: '24px' }}>
+          <h3 style={{ fontSize: '1.15rem', color: '#fff', display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+            <Database size={18} style={{ color: '#00f0ff' }} /> Workspace Backup & Restore
+          </h3>
+          <p style={{ color: 'var(--text-secondary)', fontSize: '0.8rem', marginBottom: '16px' }}>
+            Export or restore all manually added websites, isolated topic catalogs, and content directives as JSON so manual setups stay protected across deploys.
+          </p>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'center' }}>
+            <button type="button" onClick={handleExportBackup} className="btn btn-secondary" style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+              <Download size={16} /> Export Backup (.json)
+            </button>
+            <label className="btn btn-secondary" style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', cursor: 'pointer', margin: 0 }}>
+              <Upload size={16} /> Restore Backup (.json)
+              <input type="file" accept=".json,application/json" onChange={handleImportBackup} style={{ display: 'none' }} />
+            </label>
+          </div>
+          {backupStatus && (
+            <div style={{
+              marginTop: '12px',
+              fontSize: '0.8rem',
+              color: backupStatus.type === 'error' ? '#f87171' : backupStatus.type === 'success' ? '#34d399' : '#38bdf8'
+            }}>
+              {backupStatus.text}
+            </div>
+          )}
         </div>
       </div>
 

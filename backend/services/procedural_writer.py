@@ -52,6 +52,59 @@ TECH_BUSINESS_ANGLES = [
 ]
 
 
+ACRONYM_MAP = {
+    "ar": "AR", "vr": "VR", "ai": "AI", "hr": "HR", "it": "IT", "grc": "GRC",
+    "cio": "CIO", "ciso": "CISO", "ceo": "CEO", "cfo": "CFO", "cto": "CTO",
+    "eu": "EU", "us": "US", "uk": "UK", "gdpr": "GDPR", "ccpa": "CCPA",
+    "soc": "SOC", "iso": "ISO", "api": "API", "llm": "LLM", "llms": "LLMs",
+    "saas": "SaaS", "b2b": "B2B", "roi": "ROI", "kpi": "KPI", "kpis": "KPIs",
+    "fda": "FDA", "mri": "MRI", "dna": "DNA", "rna": "RNA", "mrna": "mRNA",
+    "ct": "CT", "eeg": "EEG", "ats": "ATS", "hcm": "HCM", "hrms": "HRMS",
+    "peo": "PEO", "rpo": "RPO", "eeoc": "EEOC", "flsa": "FLSA", "osha": "OSHA",
+    "dei": "DEI", "lte": "LTE", "iot": "IoT", "ml": "ML",
+}
+
+
+def _normalize_acronyms(text: str) -> str:
+    if not text:
+        return ""
+    return re.sub(
+        r"\b([A-Za-z]{2,5})\b",
+        lambda m: ACRONYM_MAP.get(m.group(1).lower(), m.group(1)),
+        text,
+    )
+
+
+def strip_editorial_colons(text: str, is_title: bool = False) -> str:
+    """
+    Remove colons (:) from editorial titles, descriptions, headings, and body prose
+    while leaving http:// and https:// URLs untouched. Also cleans '?.', '!.'.
+    """
+    if not text:
+        return ""
+    protected_urls: List[str] = []
+
+    def _stash_url(match: re.Match) -> str:
+        protected_urls.append(match.group(0))
+        return f"__URL_TOKEN_{len(protected_urls) - 1}__"
+
+    working = re.sub(r"https?://[^\s\"'<>]+", _stash_url, text)
+    if is_title:
+        working = re.sub(r"\s*:\s*", " - ", working)
+        working = re.sub(r"\s+-\s+-\s+", " - ", working)
+    else:
+        working = re.sub(r"\s*:\s*", ", ", working)
+        working = re.sub(r",\s*,+", ",", working)
+
+    # Fix accidental double sentence punctuation like "?." or "!."
+    working = re.sub(r"([?!])\s*\.", r"\1", working)
+    working = re.sub(r"\.\s*\.", ".", working)
+
+    for idx, url_val in enumerate(protected_urls):
+        working = working.replace(f"__URL_TOKEN_{idx}__", url_val)
+    return working.strip()
+
+
 def _pick(rng: random.Random, options: List[str]) -> str:
     return options[rng.randrange(len(options))]
 
@@ -67,7 +120,8 @@ def _clean_sentence(raw: str) -> str:
         cleaned,
         flags=re.I,
     )
-    cleaned = re.sub(r"\s+", " ", cleaned).strip(" :;-,.\"'")
+    cleaned = strip_editorial_colons(cleaned, is_title=False)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" :;-,.\"'?!")
     return cleaned
 
 
@@ -162,10 +216,10 @@ def derive_unique_keyphrase(
     }
 
     if is_hr and clean_topic.lower() not in GENERIC_META_CATEGORIES and len(clean_topic) >= 3:
-        return clean_topic.title()
+        return _normalize_acronyms(clean_topic.title())
 
     title_no_outlet = re.sub(r"\s*[-|–—]\s*[^-|–—]{2,40}$", "", raw_title).strip()
-    words = [w for w in re.split(r"\W+", title_no_outlet) if len(w) >= 3 and not w.isdigit() and w.lower() not in stop]
+    words = [w for w in re.split(r"\W+", title_no_outlet) if len(w) >= 2 and not w.isdigit() and w.lower() not in stop and (len(w) >= 3 or w.lower() in ACRONYM_MAP)]
 
     # Prefer noun chunks by skipping leading -ing verbs when enough words remain
     if len(words) >= 4 and words[0].lower().endswith("ing"):
@@ -190,7 +244,7 @@ def derive_unique_keyphrase(
         if any(t.startswith(candidate.lower()) for t in lower_avoid) and len(words) >= 4:
             candidate = " ".join(words[1:4]).title()
 
-    return candidate
+    return _normalize_acronyms(candidate)
 
 
 def build_clean_slug(focus_keyphrase: str, headline: str, topic_name: str) -> str:
@@ -278,6 +332,7 @@ def _hr_sections(
             [
                 f"{kw} has moved to the center of corporate planning after fresh reporting from {outlet} on {story_ref}. Specifically, people leaders are rethinking legacy workflows to improve day-to-day coordination. As a result, agile employers are seeing steadier engagement across hybrid departments.",
                 f"Meanwhile, executives want practical tools that fit smoothly inside existing software ecosystems. Clearer visibility helps managers spot bottlenecks early and support balanced growth.",
+                f"Consequently, forward-thinking teams treat {kw_low} as an ongoing operating capability rather than a one-time initiative. Consistent review cadences keep workplace execution aligned with business goals.",
             ],
         ),
         (
@@ -285,6 +340,7 @@ def _hr_sections(
             [
                 f"Recent coverage of {kw_low} in {outlet} underscores how rapidly {story_ref} is changing employer priorities. Indeed, human capital teams are replacing ad-hoc spreadsheets with structured operating playbooks. Consequently, business units gain faster alignment around shared quarterly goals.",
                 f"Furthermore, mid-sized and global firms alike seek repeatable routines that scale without adding paperwork. Thoughtful execution keeps frontline managers focused on coaching rather than manual tracking.",
+                f"Therefore, linking {kw_low} directly to {angle_name.lower()} gives boards transparent accountability across regions. Measurable scorecards help leadership prioritize budgets where teams need support most.",
             ],
         ),
         (
@@ -292,6 +348,7 @@ def _hr_sections(
             [
                 f"Fresh industry insights on {kw_low} published by {outlet} spotlight shifting expectations around {story_ref}. Notably, HR directors are testing leaner processes that cut friction for both employees and supervisors. Therefore, participating organizations report stronger trust during periods of operational change.",
                 f"In addition, modern teams expect transparent policies backed by timely data. Reliable reporting gives leadership a realistic view of capacity before burnout takes hold.",
+                f"Moreover, aligning {kw_low} with practical manager habits turns written strategy into daily reliability. Steady feedback cycles help companies refine programs as headcount evolves.",
             ],
         ),
         (
@@ -299,6 +356,7 @@ def _hr_sections(
             [
                 f"New developments surrounding {kw_low} highlighted by {outlet} reveal growing urgency around {story_ref}. Specifically, workplace strategists are updating core practices to match changing labor market realities. Hence, companies that adapt early build stronger resilience against costly turnover.",
                 f"Moreover, cross-functional collaboration now depends on consistent people standards across regions. Streamlined practices let local managers respond quickly while protecting company culture.",
+                f"In fact, recent {outlet} analysis suggests that disciplined investment in {kw_low} separates responsive employers from slower peers. Clear expectations empower teams to operate with greater confidence.",
             ],
         ),
     ]
@@ -459,6 +517,21 @@ def _hr_sections(
                     f"Therefore, documented contingency steps keep compliance and payroll accuracy intact under stress. Proactive preparation prevents costly last-minute scrambles.",
                     f"Overall, resilient systems absorb unexpected spikes without degrading employee support. Steady execution protects business continuity.",
                 ]),
+                f"Moreover, clear escalation paths ensure urgent {kw_low} exceptions receive prompt leadership review. Periodic tabletop exercises keep HR readiness sharp.",
+            ],
+        ),
+        (
+            _pick(rng, [f"Governance Cadence for {kw}", "Cross-Functional People Governance", "Aligning Legal, Finance, and HR"]),
+            [
+                f"Effective {kw_low} requires shared visibility across legal counsel, finance leaders, and frontline operations. Specifically, monthly steering reviews prevent fragmented policy drift across departments.",
+                f"In addition, pairing quarterly compliance checks with employee listening surveys surfaces blind spots early. Clear decision rights keep programs accountable as staffing levels change.",
+            ],
+        ),
+        (
+            _pick(rng, ["Long-Term Value and Employer Brand", f"How {kw} Shapes Talent Reputation", "Sustaining Competitive Workforce Appeal"]),
+            [
+                f"Candidates closely evaluate how credibly employers manage {kw_low} before accepting competitive offers. Therefore, consistent day-to-day execution strengthens market reputation faster than recruitment slogans.",
+                f"Similarly, transparent communication around workplace standards builds lasting advocacy among current staff. Strong alumni goodwill further lowers future hiring costs.",
             ],
         ),
     ]
@@ -469,6 +542,7 @@ def _hr_sections(
             [
                 f"Ultimately, insights reported by {outlet} reinforce that {kw_low} will remain a defining priority under the {angle_name.lower()} lens. Employers that combine clear governance with human-centered design will outperform peers.",
                 f"Looking ahead, sustained investment in {kw_low} gives people leaders the agility needed to support thriving teams and durable business results.",
+                f"Consequently, organizations that measure progress openly and empower frontline managers will turn everyday workforce policy into lasting operational advantage.",
             ],
         ),
         (
@@ -476,6 +550,7 @@ def _hr_sections(
             [
                 f"In conclusion, developments highlighted by {outlet} show how {kw_low} is maturing from isolated tactics into core strategy. Organizations adopting disciplined measurement today will navigate upcoming labor shifts with confidence.",
                 f"Going forward, balancing automation with thoughtful leadership will keep {kw_low} central to building resilient, high-trust workplaces.",
+                f"Therefore, keeping {kw_low} anchored in practical outcomes ensures employees and executives share a dependable path forward.",
             ],
         ),
         (
@@ -483,12 +558,13 @@ def _hr_sections(
             [
                 f"Overall, coverage from {outlet} confirms that practical progress in {kw_low} depends on clear ownership and steady iteration. Companies aligning policy, tools, and manager support gain measurable momentum.",
                 f"Ultimately, prioritizing {kw_low} equips modern workplaces to attract top talent, control operational risk, and sustain long-term performance.",
+                f"In addition, regular benchmarking ensures human capital investments adapt smoothly as workforce expectations continue shifting.",
             ],
         ),
     ]
 
     chosen_open = _pick(rng, openings)
-    chosen_mid = rng.sample(middle_pool, 4)
+    chosen_mid = rng.sample(middle_pool, 7)
     chosen_close = _pick(rng, closings)
     return [chosen_open] + chosen_mid + [chosen_close]
 
@@ -525,6 +601,7 @@ def _med_sections(
             [
                 f"{kw} is drawing clinical attention following recent findings in {journal} examining {story_ref}. Specifically, investigators evaluated {domain_focus} across structured patient cohorts. As a result, clinicians gained clearer benchmarks for real-world practice.",
                 f"Meanwhile, hospital teams seek dependable protocols that fit smoothly within busy care pathways. Verified clinical metrics help specialists weigh benefits against procedural complexity.",
+                f"Consequently, placing {kw_low} within {angle_name.lower()} gives care teams actionable criteria for everyday patient triage. Clear clinical parameters reduce variability across medical centers.",
             ],
         ),
         (
@@ -532,6 +609,7 @@ def _med_sections(
             [
                 f"Recent research on {kw_low} published in {journal} highlights meaningful progress in {story_ref}. Indeed, multidisciplinary teams tracked {domain_focus} under standardized evaluation protocols. Consequently, the study adds practical clarity for attending physicians.",
                 f"Furthermore, medical centers require reproducible outcomes across diverse demographic groups. Rigorous trial design helps separate durable clinical value from short-term variability.",
+                f"Therefore, evaluating {kw_low} alongside established {angle_name.lower()} standards supports safer bedside implementation. Objective endpoints help specialists tailor care individualized to risk.",
             ],
         ),
         (
@@ -539,6 +617,7 @@ def _med_sections(
             [
                 f"New peer-reviewed data on {kw_low} reported by {journal} focuses on {story_ref}. Notably, researchers analyzed {domain_focus} to determine readiness for broader clinical adoption. Therefore, health networks are closely reviewing how these outcomes inform care standards.",
                 f"In addition, modern healthcare delivery depends on balancing efficacy with patient tolerability. Objective endpoints guide safer decision-making at the bedside.",
+                f"Moreover, findings reported by {journal} reinforce why {kw_low} continues gaining traction among specialty care teams. Transparent follow-up metrics allow hospitals to refine protocols responsibly.",
             ],
         ),
     ]
@@ -600,6 +679,20 @@ def _med_sections(
                 f"In addition, clear patient education improves adherence and helps individuals spot warning signs early. Collaborative care strengthens long-term stability.",
             ],
         ),
+        (
+            _pick(rng, ["Real-World Evidence and Registry Tracking", f"Longitudinal Data on {kw}", "Community Hospital Validation"]),
+            [
+                f"Controlled trials provide crucial internal validity, yet community registries reveal how {kw_low} performs across everyday comorbidities. Accordingly, ongoing observational cohorts track broader clinical outcomes.",
+                f"Moreover, sharing anonymized outcome registries allows rural and regional centers to adopt validated protocols safely. Consistent monitoring narrows quality gaps across populations.",
+            ],
+        ),
+        (
+            _pick(rng, ["Diagnostic Precision and Screening Integration", "Early Detection Pathways", "Stratifying High-Risk Subgroups"]),
+            [
+                f"Identifying suitable candidates early strongly shapes the practical impact of {kw_low}. Specifically, structured screening workflows pair risk scoring with timely specialist review.",
+                f"Consequently, avoiding unnecessary interventions protects lower-risk individuals while concentrating resources on urgent cases. Targeted deployment improves both safety and clinical efficiency.",
+            ],
+        ),
     ]
 
     closings = [
@@ -608,6 +701,7 @@ def _med_sections(
             [
                 f"Ultimately, evidence from {journal} underscores the promise of {kw_low} through the {angle_name.lower()} perspective. Larger longitudinal registries will further clarify optimal patient selection.",
                 f"Going forward, continued validation ensures {kw_low} strengthens clinical precision and supports safer, more effective patient care.",
+                f"In addition, sustained collaboration between investigators and community clinicians will help translate {kw_low} milestones into everyday medical standards.",
             ],
         ),
         (
@@ -615,12 +709,13 @@ def _med_sections(
             [
                 f"In conclusion, findings published in {journal} highlight how {kw_low} continues advancing modern standards. Ongoing prospective trials will evaluate durability across broader populations.",
                 f"Ultimately, integrating {kw_low} thoughtfully into evidence-based pathways empowers clinicians to improve long-term health outcomes.",
+                f"Therefore, tracking multi-year safety and efficacy benchmarks remains essential as {kw_low} enters wider clinical practice.",
             ],
         ),
     ]
 
     chosen_open = _pick(rng, openings)
-    chosen_mid = rng.sample(middle_pool, 4)
+    chosen_mid = rng.sample(middle_pool, 7)
     chosen_close = _pick(rng, closings)
     return [chosen_open] + chosen_mid + [chosen_close]
 
@@ -645,6 +740,7 @@ def _tech_business_sections(
             [
                 f"{kw} has moved to the forefront of executive planning following fresh reporting by {outlet} on {story_ref}. Specifically, technology and risk leaders are updating operational playbooks to strengthen reliability. As a result, agile enterprises are capturing measurable speed without sacrificing governance.",
                 f"Meanwhile, decision-makers need solutions that plug directly into existing cloud and security stacks. Clear visibility helps engineering and compliance teams prevent bottlenecks early.",
+                f"Consequently, treating {kw_low} as a core pillar of {angle_name.lower()} gives technology teams repeatable control across business units. Disciplined architecture turns emerging capability into durable operational value.",
             ],
         ),
         (
@@ -652,6 +748,7 @@ def _tech_business_sections(
             [
                 f"Recent reporting on {kw_low} from {outlet} illustrates how rapidly {story_ref} is altering enterprise priorities. Indeed, modern organizations are replacing fragmented point tools with unified control frameworks. Consequently, business units gain tighter coordination across distributed systems.",
                 f"Furthermore, technology executives want repeatable architectures that scale smoothly across global regions. Disciplined rollout keeps operational overhead low as workloads expand.",
+                f"Therefore, anchoring {kw_low} within structured {angle_name.lower()} reviews keeps technical budgets tied to verifiable risk reduction. Clear metrics simplify quarterly alignment across leadership teams.",
             ],
         ),
         (
@@ -659,6 +756,7 @@ def _tech_business_sections(
             [
                 f"New industry coverage of {kw_low} published by {outlet} examines {story_ref} and its operational impact. Notably, cross-functional teams are streamlining core workflows to improve audit readiness and resilience. Therefore, early adopters report faster deployment cycles with fewer disruptions.",
                 f"In addition, enterprise buyers increasingly demand verifiable benchmarks before scaling vendor tools. Reliable telemetry turns strategic plans into measurable quarterly outcomes.",
+                f"Moreover, fresh reporting by {outlet} shows how {kw_low} is bridging technical execution and board-level governance. Practical standards help organizations scale innovation without introducing avoidable exposure.",
             ],
         ),
     ]
@@ -720,6 +818,20 @@ def _tech_business_sections(
                 f"Similarly, regular model and control reviews verify that automated workflows remain explainable and fair. Trustworthy governance sustains long-term market credibility.",
             ],
         ),
+        (
+            _pick(rng, ["Team Enablement and Skill Readiness", f"Operating {kw} Across Engineering Teams", "Bridging Talent and Tooling"]),
+            [
+                f"Advanced {kw_low} platforms deliver limited return when internal operators lack clear runbooks and training. Therefore, pairing deployment with targeted enablement accelerates everyday adoption.",
+                f"In addition, shared documentation reduces single-point dependencies during staffing transitions. Capable teams sustain higher service reliability across peak workloads.",
+            ],
+        ),
+        (
+            _pick(rng, ["Performance Benchmarking and SLA Verification", f"Measuring {kw} Outcomes Over Time", "Continuous Service Telemetry"]),
+            [
+                f"Leading enterprises audit latency, uptime, and error recovery continuously rather than relying on annual vendor reviews. Specifically, automated telemetry confirms whether {kw_low} meets production SLAs.",
+                f"As a result, engineering leaders can address performance drift before customer workflows experience disruption. Objective scorecards guide smarter contract renewals.",
+            ],
+        ),
     ]
 
     closings = [
@@ -728,6 +840,7 @@ def _tech_business_sections(
             [
                 f"Ultimately, insights reported by {outlet} confirm that {kw_low} remains central under the {angle_name.lower()} lens. Enterprises pairing sound architecture with disciplined governance will sustain durable advantage.",
                 f"Looking ahead, continued investment in {kw_low} equips leadership teams to navigate evolving market and regulatory demands confidently.",
+                f"Consequently, organizations that enforce clear ownership and measurable telemetry will turn technical agility into dependable long-term growth.",
             ],
         ),
         (
@@ -735,12 +848,13 @@ def _tech_business_sections(
             [
                 f"In conclusion, developments highlighted by {outlet} underscore how {kw_low} is maturing into an essential operational pillar. Organizations establishing clear standards today position themselves for resilient growth.",
                 f"Going forward, balancing automation speed with verifiable controls will keep {kw_low} at the core of enterprise modernization.",
+                f"Therefore, aligning engineering execution directly with risk and financial accountability will define the next phase of {kw_low} adoption.",
             ],
         ),
     ]
 
     chosen_open = _pick(rng, openings)
-    chosen_mid = rng.sample(middle_pool, 4)
+    chosen_mid = rng.sample(middle_pool, 7)
     chosen_close = _pick(rng, closings)
     return [chosen_open] + chosen_mid + [chosen_close]
 
@@ -809,7 +923,7 @@ def generate_varied_procedural_draft(
         is_hr=(not is_med_mode),
         avoid_titles=avoid_titles,
     )
-    kw_low = focus_keyphrase.lower()
+    kw_low = _normalize_acronyms(focus_keyphrase.lower())
 
     angles = HR_ANGLES if is_hr_mode else (MED_ANGLES if is_med_mode else TECH_BUSINESS_ANGLES)
     base_hash = int(hashlib.sha256(f"{topic_name}|{raw_title}|{focus_keyphrase}".encode("utf-8")).hexdigest()[:12], 16)
@@ -820,45 +934,45 @@ def generate_varied_procedural_draft(
 
     if is_hr_mode:
         headline_patterns = [
-            f"{focus_keyphrase}: New {outlet} Insights on {angle_name}",
+            f"{focus_keyphrase} Trends and New {outlet} Insights on {angle_name}",
             f"{focus_keyphrase} Priorities Shift as {outlet} Reports Workforce Trends",
             f"How {focus_keyphrase} Adapts Under {angle_name} Pressures",
-            f"{focus_keyphrase} Strategy: Lessons From Recent {outlet} Coverage",
+            f"{focus_keyphrase} Strategy Lessons From Recent {outlet} Coverage",
             f"Why {focus_keyphrase} Is Redefining {angle_name} for Employers",
-            f"{focus_keyphrase} Benchmark: What People Leaders Are Changing",
+            f"{focus_keyphrase} Benchmark and What People Leaders Are Changing",
             f"{focus_keyphrase} Takes Center Stage in {angle_name}",
-            f"Inside {focus_keyphrase}: Practical Takeaways From {outlet}",
+            f"Inside {focus_keyphrase} With Practical Takeaways From {outlet}",
             f"{focus_keyphrase} Momentum Builds Around {story_ref}"[:72],
-            f"Navigating {focus_keyphrase}: {outlet} Findings on {angle_name.split('&')[0].strip()}",
-            f"{focus_keyphrase} Playbook: Turning {outlet} Data Into Action",
+            f"Navigating {focus_keyphrase} Using {outlet} Findings on {angle_name.split('&')[0].strip()}",
+            f"{focus_keyphrase} Playbook Turning {outlet} Data Into Action",
             f"What {outlet} Signals About {focus_keyphrase} in 2026",
         ]
     elif is_med_mode:
         headline_patterns = [
-            f"{focus_keyphrase}: New {outlet} Data Highlights {angle_name}",
+            f"{focus_keyphrase} Highlights From {outlet} on {angle_name}",
             f"How {focus_keyphrase} Advances {angle_name} in Recent Research",
             f"{focus_keyphrase} Evaluation Shows Promise in {outlet} Report",
             f"Clinical Review of {focus_keyphrase} Under {angle_name}",
             f"{focus_keyphrase} Outcomes Detailed in New {outlet} Study",
             f"What {focus_keyphrase} Means for Modern {angle_name}",
             f"{focus_keyphrase} Findings From {outlet} Inform Care Standards",
-            f"Inside {focus_keyphrase}: Evidence on {angle_name.split('&')[0].strip()}",
+            f"Inside {focus_keyphrase} Evidence on {angle_name.split('&')[0].strip()}",
         ]
     else:
         headline_patterns = [
-            f"{focus_keyphrase}: New {outlet} Briefing on {angle_name}",
+            f"{focus_keyphrase} Insights From {outlet} on {angle_name}",
             f"How {focus_keyphrase} Evolves Under {angle_name} Demands",
-            f"{focus_keyphrase} Strategy: Key Signals From {outlet}",
+            f"{focus_keyphrase} Strategy and Key Signals From {outlet}",
             f"Why {focus_keyphrase} Matters for Modern {angle_name}",
-            f"Inside {focus_keyphrase}: Enterprise Takeaways From {outlet}",
-            f"Navigating {focus_keyphrase}: {outlet} Insights on {angle_name.split('&')[0].strip()}",
-            f"{focus_keyphrase} Benchmark: What Enterprise Leaders Prioritize",
-            f"{focus_keyphrase} Playbook: Turning {outlet} Analysis Into Action",
+            f"Inside {focus_keyphrase} With Enterprise Takeaways From {outlet}",
+            f"Navigating {focus_keyphrase} Through {outlet} Analysis on {angle_name.split('&')[0].strip()}",
+            f"{focus_keyphrase} Benchmark and What Enterprise Leaders Prioritize",
+            f"{focus_keyphrase} Playbook Turning {outlet} Analysis Into Action",
         ]
 
     # Pick a headline pattern whose template wording wasn't used in recent avoid_titles
     avoid_low = [t.lower() for t in (avoid_titles or []) if t]
-    kw_set = set(re.split(r"\W+", kw_low))
+    kw_set = set(re.split(r"\W+", kw_low.lower()))
     rng.shuffle(headline_patterns)
     headline = headline_patterns[0]
     for cand in headline_patterns:
@@ -873,6 +987,7 @@ def generate_varied_procedural_draft(
             headline = cand
             break
 
+    headline = strip_editorial_colons(_normalize_acronyms(headline), is_title=True)
     if is_med_mode and not headline.endswith("."):
         headline = headline.rstrip(". ")
 
@@ -886,11 +1001,52 @@ def generate_varied_procedural_draft(
     else:
         sections = _tech_business_sections(rng, focus_keyphrase, kw_low, outlet, story_ref_low, facts, angle_name)
 
+    target_min = int(getattr(rules, "word_count_min", None) or 550)
+    target_max = int(getattr(rules, "word_count_max", None) or 800)
+
+    def _section_wc(sec_list: List[Tuple[str, List[str]]]) -> int:
+        return sum(len(s_t.split()) + sum(len(p.split()) for p in ps) for s_t, ps in sec_list)
+
+    # Guarantee article length comfortably stays inside [target_min, target_max]
+    # Leave ~25 words headroom below target_max so Yoast auto-fix additions don't overshoot.
+    extra_pool = [
+        (
+            f"Operational Alignment Around {focus_keyphrase}",
+            [
+                f"Coordinating policy, tooling, and team ownership ensures {kw_low} initiatives deliver repeatable gains rather than isolated pilots. Therefore, cross-functional checkpoints help leaders verify steady adoption across departments.",
+                f"Moreover, documenting clear success metrics keeps stakeholders aligned as market and regulatory conditions evolve. Disciplined follow-through turns early momentum into lasting value.",
+            ],
+        ),
+        (
+            f"Key Pitfalls to Avoid With {focus_keyphrase}",
+            [
+                f"Organizations sometimes rush new {kw_low} deployments without calibrating baseline workflows or training frontline staff. Consequently, avoidable bottlenecks can undermine confidence during initial rollout.",
+                f"Instead, scoping realistic milestones and validating source telemetry early keeps implementation predictable. Careful pacing safeguards both quality and team bandwidth.",
+            ],
+        ),
+        (
+            f"Measuring Sustained Progress on {focus_keyphrase}",
+            [
+                f"Long-term success depends on reviewing real-world performance against transparent quarterly benchmarks. Specifically, pairing quantitative operational metrics with qualitative stakeholder feedback exposes friction before costs compound.",
+                f"In addition, regular retrospective reviews allow teams to retire outdated practices and double down on proven standards. Continuous refinement keeps {kw_low} effective over time.",
+            ],
+        ),
+    ]
+    for extra_sec in extra_pool:
+        if _section_wc(sections) >= max(target_min + 20, 570):
+            break
+        sections.insert(-1, extra_sec)
+
+    while len(sections) > 4 and _section_wc(sections) > max(target_min + 60, target_max - 25):
+        sections.pop(-2)
+
     html_parts: List[str] = []
     for sec_title, paras in sections:
-        html_parts.append(f"<h6><strong>{sec_title}</strong></h6>")
+        clean_sec = strip_editorial_colons(_normalize_acronyms(sec_title), is_title=True)
+        html_parts.append(f"<h5><strong>{clean_sec}</strong></h5>")
         for p in paras:
-            html_parts.append(f"<p>{p}</p>")
+            clean_p = strip_editorial_colons(_normalize_acronyms(p), is_title=False)
+            html_parts.append(f"<p>{clean_p}</p>")
     body_html = "\n\n".join(html_parts)
 
     fact_preview = _lowercase_lead(facts[0].rstrip("."))
@@ -900,14 +1056,14 @@ def generate_varied_procedural_draft(
         f"New {outlet} coverage explores {kw_low} and {angle_name.lower()}, detailing how teams respond on the ground.",
         f"Examining recent {kw_low} developments from {outlet}, focused on {angle_name.lower()} and measurable outcomes.",
     ]
-    excerpt = _pick(rng, excerpt_variants)
+    excerpt = strip_editorial_colons(_normalize_acronyms(_pick(rng, excerpt_variants)), is_title=False)
 
     meta_title_variants = [
-        f"{focus_keyphrase}: {angle_name}",
+        f"{focus_keyphrase} - {angle_name}",
         f"{focus_keyphrase} | {outlet} Brief",
-        f"{focus_keyphrase} Guide: {angle_name}",
+        f"{focus_keyphrase} Guide to {angle_name}",
     ]
-    meta_title = _pick(rng, meta_title_variants)
+    meta_title = strip_editorial_colons(_normalize_acronyms(_pick(rng, meta_title_variants)), is_title=True)
     if len(meta_title) > 60:
         meta_title = meta_title[:57].rstrip() + "..."
     elif len(meta_title) < 40:
@@ -919,7 +1075,7 @@ def generate_varied_procedural_draft(
         f"Review new {kw_low} developments reported by {outlet} with analysis on {angle_name.lower()} and measurable impact.",
         f"Discover how {kw_low} shapes {angle_name.lower()} in recent {outlet} reporting, including key metrics and outlook.",
     ]
-    meta_description = _pick(rng, meta_desc_variants)
+    meta_description = strip_editorial_colons(_normalize_acronyms(_pick(rng, meta_desc_variants)), is_title=False)
     if len(meta_description) > 155:
         meta_description = meta_description[:152].rstrip() + "..."
     elif len(meta_description) < 125:
@@ -949,14 +1105,16 @@ def generate_varied_procedural_draft(
         )
 
     takeaways = [
-        f"{outlet} highlights {kw_low} through a focus on {angle_name.lower()}.",
-        f"Key evidence notes: {facts[0][:140]}.",
-        f"Practical execution aligns {kw_low} policies with measurable accountability."
-        if is_hr_mode
-        else (
-            f"Validated endpoints guide safer integration of {kw_low} in clinical workflows."
-            if is_med_mode
-            else f"Disciplined architecture aligns {kw_low} initiatives with measurable governance."
+        strip_editorial_colons(f"{outlet} highlights {kw_low} through a focus on {angle_name.lower()}."),
+        strip_editorial_colons(f"Key evidence shows {facts[0][:140]}."),
+        strip_editorial_colons(
+            f"Practical execution aligns {kw_low} policies with measurable accountability."
+            if is_hr_mode
+            else (
+                f"Validated endpoints guide safer integration of {kw_low} in clinical workflows."
+                if is_med_mode
+                else f"Disciplined architecture aligns {kw_low} initiatives with measurable governance."
+            )
         ),
     ]
 

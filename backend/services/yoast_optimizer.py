@@ -376,12 +376,18 @@ class YoastSeoOptimizer:
         1. Focus Keyphrase SEO Assessment
         2. Content Readability Assessment
         """
-        title = post_data.get("title", "")
+        from backend.services.generator_engine import clean_semantic_post_html
+        from backend.services.procedural_writer import strip_editorial_colons, _normalize_acronyms
+
+        title = strip_editorial_colons(_normalize_acronyms(post_data.get("title", "")), is_title=True)
         slug = post_data.get("slug", "")
         body_html = post_data.get("body_html", "")
-        meta_title = post_data.get("meta_title", title)
-        meta_description = post_data.get("meta_description", "")
-        focus_keyphrase = post_data.get("focus_keyphrase") or self.derive_focus_keyphrase(title, post_data.get("tags", []))
+        meta_title = strip_editorial_colons(_normalize_acronyms(post_data.get("meta_title", title)), is_title=True)
+        meta_description = strip_editorial_colons(_normalize_acronyms(post_data.get("meta_description", "")), is_title=False)
+        excerpt = strip_editorial_colons(_normalize_acronyms(post_data.get("excerpt", "")), is_title=False)
+        focus_keyphrase = _normalize_acronyms(
+            post_data.get("focus_keyphrase") or self.derive_focus_keyphrase(title, post_data.get("tags", []))
+        )
         sources = post_data.get("sources_used", [])
 
         seo = self.evaluate_seo(
@@ -441,12 +447,18 @@ class YoastSeoOptimizer:
         - Splits long sentences (>20 words) and oversized paragraphs (>150 words)
         - Inserts external links to sources
         """
-        title = post_data.get("title", "")
+        from backend.services.generator_engine import clean_semantic_post_html
+        from backend.services.procedural_writer import strip_editorial_colons, _normalize_acronyms
+
+        title = strip_editorial_colons(_normalize_acronyms(post_data.get("title", "")), is_title=True)
         slug = post_data.get("slug", "")
         body_html = post_data.get("body_html", "")
-        meta_title = post_data.get("meta_title", title)
-        meta_description = post_data.get("meta_description", "")
-        focus_keyphrase = post_data.get("focus_keyphrase") or self.derive_focus_keyphrase(title, post_data.get("tags", []))
+        meta_title = strip_editorial_colons(_normalize_acronyms(post_data.get("meta_title", title)), is_title=True)
+        meta_description = strip_editorial_colons(_normalize_acronyms(post_data.get("meta_description", "")), is_title=False)
+        excerpt = strip_editorial_colons(_normalize_acronyms(post_data.get("excerpt", "")), is_title=False)
+        focus_keyphrase = _normalize_acronyms(
+            post_data.get("focus_keyphrase") or self.derive_focus_keyphrase(title, post_data.get("tags", []))
+        )
         sources = post_data.get("sources_used", [])
 
         domain_mode = post_data.get("domain_mode")
@@ -474,13 +486,16 @@ class YoastSeoOptimizer:
                 else:
                     first_p.string = f"Recent clinical investigations into {focus_keyphrase.lower()} highlight critical healthcare advancements. " + first_text
 
-        # 2. Fix Subheadings (Ensure at least one higher heading has the keyphrase, strictly <h6><strong>)
+        # 2. Fix Subheadings (Ensure at least one higher heading has the keyphrase, strictly <h5><strong>)
         h2s = soup.find_all(['h2', 'h3', 'h4', 'h5', 'h6'])
         has_kw_in_h2 = any(focus_keyphrase.lower() in h.get_text().lower() for h in h2s)
         if not has_kw_in_h2 and h2s:
             target_h = h2s[0]
-            new_title_text = f"{target_h.get_text().strip()} in {focus_keyphrase.title()}"
-            new_h = soup.new_tag("h6")
+            new_title_text = strip_editorial_colons(
+                _normalize_acronyms(f"{target_h.get_text().strip()} in {focus_keyphrase.title()}"),
+                is_title=True,
+            )
+            new_h = soup.new_tag("h5")
             new_strong = soup.new_tag("strong")
             new_strong.string = new_title_text
             new_h.append(new_strong)
@@ -491,26 +506,46 @@ class YoastSeoOptimizer:
         if not existing_links and sources:
             paragraphs = soup.find_all('p')
             if len(paragraphs) >= 2 and sources[0].get('url'):
-                if not any("as documented in the published research" in p.get_text().lower() for p in paragraphs):
+                if not any("additional reporting is published by" in p.get_text().lower() or "as documented in the published research" in p.get_text().lower() for p in paragraphs):
                     src = sources[0]
                     cite_tag = soup.new_tag("a", href=src['url'], target="_blank", rel="noopener noreferrer")
-                    cite_tag.string = src.get('title', src.get('domain', 'peer-reviewed study'))
-                    paragraphs[1].append(" As documented in the published research by ")
+                    cite_label = src.get('domain') or src.get('source_domain') or src.get('source') or 'cited industry source'
+                    cite_tag.string = str(cite_label).strip()
+                    paragraphs[1].append(" Additional reporting is published by ")
                     paragraphs[1].append(cite_tag)
                     paragraphs[1].append(".")
 
         # 4. Enhance Sentence Length & Transitions (Guarantee <= 25% over 20 words and >= 30% transitions)
         trans_bank = ["Furthermore, ", "In addition, ", "Consequently, ", "Notably, ", "Specifically, ", "Importantly, ", "However, "]
         trans_idx = 0
-        
+        _common_starters = {
+            "the", "this", "that", "these", "those", "many", "several", "plenty", "most",
+            "some", "more", "modern", "recent", "new", "current", "while", "although",
+            "because", "since", "when", "where", "if", "in", "on", "for", "with", "by",
+            "from", "as", "at", "to", "it", "they", "we", "companies", "organizations",
+            "employers", "researchers", "clinicians", "patients", "teams", "hospitals",
+            "leaders", "workers", "enterprises", "vendors", "systems", "investigators",
+            "specialists", "reports", "studies", "data", "evidence", "though",
+        }
+
+        def _decap_lead(sent: str) -> str:
+            if not sent:
+                return sent
+            first_word = re.split(r"\W+", sent, maxsplit=1)[0]
+            if first_word.lower() in _common_starters:
+                return sent[0].lower() + sent[1:]
+            return sent
+
         for p in soup.find_all('p'):
+            if p.find('a'):
+                continue
             p_text = p.get_text().strip()
             if not p_text or len(p_text) < 15:
                 continue
-            
+
             p_sentences = self.get_sentences(p_text)
             new_sentences = []
-            
+
             for s in p_sentences:
                 words = s.split()
                 if len(words) > 20:
@@ -519,9 +554,8 @@ class YoastSeoOptimizer:
                         if delim in s:
                             parts = s.split(delim, 1)
                             if len(parts[0].split()) >= 4 and len(parts[1].split()) >= 4:
-                                p1 = parts[0].strip() + "."
-                                p2 = parts[1].strip()
-                                p2 = p2[0].upper() + p2[1:]
+                                p1 = parts[0].strip().rstrip(".?!") + "."
+                                p2 = _decap_lead(parts[1].strip())
                                 p2 = trans_bank[trans_idx % len(trans_bank)] + p2
                                 trans_idx += 1
                                 new_sentences.append(p1)
@@ -532,13 +566,9 @@ class YoastSeoOptimizer:
                         new_sentences.append(s)
                 else:
                     new_sentences.append(s)
-            
-            final_p_sentences = []
-            for s in new_sentences:
-                final_p_sentences.append(s)
-            
-            if final_p_sentences:
-                p.string = " ".join(final_p_sentences)
+
+            if new_sentences:
+                p.string = " ".join(new_sentences)
 
         # Ensure at least 35% of all sentences contain transition words
         all_sents = self.get_sentences(str(soup))
@@ -546,17 +576,20 @@ class YoastSeoOptimizer:
         target_trans = max(2, int(len(all_sents) * 0.35))
         if cur_trans < target_trans:
             for p in soup.find_all('p'):
+                if p.find('a'):
+                    continue
                 p_text = p.get_text().strip()
                 p_s = self.get_sentences(p_text)
                 new_ps = []
                 for s in p_s:
                     has_tw = any(re.search(r'\b' + re.escape(tw) + r'\b', s.lower()) for tw in YOAST_TRANSITION_WORDS)
                     if not has_tw and cur_trans < target_trans:
-                        s = trans_bank[trans_idx % len(trans_bank)] + s[0].lower() + s[1:]
+                        s = trans_bank[trans_idx % len(trans_bank)] + _decap_lead(s)
                         trans_idx += 1
                         cur_trans += 1
                     new_ps.append(s)
-                p.string = " ".join(new_ps)
+                if new_ps:
+                    p.string = " ".join(new_ps)
 
         # 5. Fix Paragraph Length (Split any paragraph exceeding 150 words)
         for p in soup.find_all('p'):
@@ -570,11 +603,12 @@ class YoastSeoOptimizer:
                 new_p.string = p2_text
                 p.insert_after(new_p)
 
-        # 6. Fix SEO Title Length & Front-Load Keyphrase
+        # 6. Fix SEO Title Length & Front-Load Keyphrase (without colons)
         if focus_keyphrase.lower() not in meta_title.lower():
-            fixed_meta_title = f"{focus_keyphrase.title()}: {title}"
+            fixed_meta_title = f"{_normalize_acronyms(focus_keyphrase.title())} - {title}"
         else:
             fixed_meta_title = meta_title
+        fixed_meta_title = strip_editorial_colons(_normalize_acronyms(fixed_meta_title), is_title=True)
 
         if len(fixed_meta_title) > 60:
             fixed_meta_title = fixed_meta_title[:57].rstrip() + "..."
@@ -621,7 +655,8 @@ class YoastSeoOptimizer:
             if len(fixed_meta_desc) > 155:
                 fixed_meta_desc = fixed_meta_desc[:152].rstrip() + "..."
 
-        from backend.services.generator_engine import clean_semantic_post_html
+        fixed_meta_desc = strip_editorial_colons(_normalize_acronyms(fixed_meta_desc), is_title=False)
+
         updated_body_html = clean_semantic_post_html(str(soup))
 
         # Run re-analysis
@@ -630,6 +665,7 @@ class YoastSeoOptimizer:
             "focus_keyphrase": focus_keyphrase,
             "title": title,
             "slug": fixed_slug,
+            "excerpt": excerpt or post_data.get("excerpt", ""),
             "meta_title": fixed_meta_title,
             "meta_description": fixed_meta_desc,
             "body_html": updated_body_html

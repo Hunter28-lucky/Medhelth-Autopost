@@ -57,14 +57,14 @@ def test_auto_fix_to_green_lights():
     assert 120 <= len(repaired["meta_description"]) <= 156
     assert "mrna heart repair" in repaired["meta_description"].lower()
 
-def test_auto_fix_preserves_h6_strong():
+def test_auto_fix_preserves_h5_strong():
     post_data = {
         "title": "EggNest Launch: Medical Imaging Update",
         "slug": "eggnest-launch-medical-imaging",
         "body_html": """
 <h6><strong>Product Details</strong></h6>
 <p>Egg Medical unveiled version 2.0 with enhanced clinical imaging capabilities for radiation protection.</p>
-<h6><strong>Radiation Protection Capabilities</strong></h6>
+<h5><strong>Radiation Protection Capabilities</strong></h5>
 <p>The system reduces scatter radiation significantly during cardiac catheterization procedures.</p>
 """,
         "meta_title": "EggNest Launch: Medical Imaging",
@@ -73,5 +73,9 @@ def test_auto_fix_preserves_h6_strong():
         "sources_used": [{"title": "Medical Imaging", "url": "https://example.com/eggnest", "domain": "example.com"}]
     }
     repaired = yoast_optimizer.auto_fix_post(post_data)
-    assert "<h6><strong>" in repaired["body_html"]
-    assert "</strong></h6>" in repaired["body_html"]
+    assert "<h5><strong>" in repaired["body_html"]
+    assert "</strong></h5>" in repaired["body_html"]
+    assert "<h6>" not in repaired["body_html"]
+    assert ":" not in repaired["title"]
+    assert ":" not in repaired["meta_title"]
+    assert ":" not in repaired["meta_description"]

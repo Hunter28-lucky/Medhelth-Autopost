@@ -133,7 +133,7 @@ export default function CostBreakdownModal({
       deliverables: [
         'Domain-tuned clinical synthesis grounded in extracted claims',
         'Few-shot style cloning matching target publisher editorial tone',
-        'Strict <h6><strong>Subheading</strong></h6> Classic Editor hierarchy'
+        'Strict <h5><strong>Subheading</strong></h5> Classic Editor hierarchy'
       ]
     },
     {

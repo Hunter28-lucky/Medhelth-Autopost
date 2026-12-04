@@ -67,19 +67,29 @@ def _migrate_sqlite_schema(sync_conn):
     except Exception:
         pass
 
-    # Normalize WordPress categories cleanly without altering real similarity scores
+    # Normalize WordPress categories only for built-in sites (1 & 2); preserve custom sites' categories untouched
     try:
         from backend.services.wp_client import normalize_categories_for_wp
         import json
-        cursor.execute("SELECT id, categories FROM generated_posts")
+        cursor.execute("SELECT id, site_id, categories FROM generated_posts")
         rows = cursor.fetchall()
-        for pid, cat_raw in rows:
-            norm_cats = normalize_categories_for_wp(cat_raw)
+        for pid, sid, cat_raw in rows:
+            is_custom = (sid not in (1, 2, None))
+            norm_cats = normalize_categories_for_wp(cat_raw, preserve_custom=is_custom)
             norm_json = json.dumps(norm_cats)
             cursor.execute(
                 "UPDATE generated_posts SET categories = ? WHERE id = ?",
                 (norm_json, pid)
             )
+        # Upgrade legacy 450/520 and <h6> defaults to 550/800 and <h5> without touching custom values
+        cursor.execute(
+            "UPDATE content_rules SET word_count_min = 550, word_count_max = 800 "
+            "WHERE word_count_min = 450 AND word_count_max = 520"
+        )
+        cursor.execute(
+            "UPDATE content_rules SET heading_structure = '<h5><strong>Heading Title</strong></h5>' "
+            "WHERE heading_structure LIKE '%<h6>%'"
+        )
         sync_conn.connection.commit()
     except Exception:
         pass
