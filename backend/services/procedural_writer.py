@@ -38,6 +38,19 @@ MED_ANGLES = [
     "Preventive & Population Health Impact",
 ]
 
+TECH_BUSINESS_ANGLES = [
+    "Enterprise Architecture & Execution",
+    "Cybersecurity & Risk Governance",
+    "Regulatory Compliance & Audit Readiness",
+    "Cloud Economics & Operational ROI",
+    "AI Governance & Model Accountability",
+    "Platform Integration & Stack Modernization",
+    "Vendor Landscape & Procurement Strategy",
+    "Data Privacy & Resilience Engineering",
+    "Executive Leadership & Transformation",
+    "Market Adoption & Policy Forecast",
+]
+
 
 def _pick(rng: random.Random, options: List[str]) -> str:
     return options[rng.randrange(len(options))]
@@ -612,24 +625,166 @@ def _med_sections(
     return [chosen_open] + chosen_mid + [chosen_close]
 
 
+def _tech_business_sections(
+    rng: random.Random,
+    kw: str,
+    kw_low: str,
+    outlet: str,
+    story_ref: str,
+    facts: List[str],
+    angle_name: str,
+) -> List[Tuple[str, List[str]]]:
+    f1 = _lowercase_lead(facts[0 % len(facts)].rstrip("."))
+    f2 = _lowercase_lead(facts[1 % len(facts)].rstrip("."))
+    f3 = _lowercase_lead(facts[2 % len(facts)].rstrip("."))
+    f4 = _lowercase_lead(facts[3 % len(facts)].rstrip("."))
+
+    openings = [
+        (
+            f"{kw} Reshapes Enterprise Strategy",
+            [
+                f"{kw} has moved to the forefront of executive planning following fresh reporting by {outlet} on {story_ref}. Specifically, technology and risk leaders are updating operational playbooks to strengthen reliability. As a result, agile enterprises are capturing measurable speed without sacrificing governance.",
+                f"Meanwhile, decision-makers need solutions that plug directly into existing cloud and security stacks. Clear visibility helps engineering and compliance teams prevent bottlenecks early.",
+            ],
+        ),
+        (
+            f"Why {kw} Demands Executive Focus Now",
+            [
+                f"Recent reporting on {kw_low} from {outlet} illustrates how rapidly {story_ref} is altering enterprise priorities. Indeed, modern organizations are replacing fragmented point tools with unified control frameworks. Consequently, business units gain tighter coordination across distributed systems.",
+                f"Furthermore, technology executives want repeatable architectures that scale smoothly across global regions. Disciplined rollout keeps operational overhead low as workloads expand.",
+            ],
+        ),
+        (
+            f"Inside Recent Shifts in {kw}",
+            [
+                f"New industry coverage of {kw_low} published by {outlet} examines {story_ref} and its operational impact. Notably, cross-functional teams are streamlining core workflows to improve audit readiness and resilience. Therefore, early adopters report faster deployment cycles with fewer disruptions.",
+                f"In addition, enterprise buyers increasingly demand verifiable benchmarks before scaling vendor tools. Reliable telemetry turns strategic plans into measurable quarterly outcomes.",
+            ],
+        ),
+    ]
+
+    middle_pool: List[Tuple[str, List[str]]] = [
+        (
+            _pick(rng, [f"Market Signals Behind {kw}", "Industry Benchmarks and Findings", "Data-Backed Adoption Trends"]),
+            [
+                f"Notably, market reporting indicates that {f1}. Moreover, comparative analysis shows that {f2}.",
+                f"Consequently, leadership teams can align technology budgets directly with verified performance metrics. Clear baselines eliminate guesswork during multi-year planning.",
+            ],
+        ),
+        (
+            _pick(rng, ["Governance, Risk, and Regulatory Readiness", "Compliance Controls and Audit Trails", "Managing Policy Obligations Safely"]),
+            [
+                f"Regulatory scrutiny surrounding {kw_low} continues tightening across major jurisdictions. Therefore, automated policy enforcement and tamper-evident audit logs protect organizations during external reviews.",
+                f"In addition, standardized control mappings simplify reporting for legal, risk, and security committees. Proactive compliance reduces costly remediation later.",
+            ],
+        ),
+        (
+            _pick(rng, ["Security Architecture and Threat Resilience", "Zero-Trust Safeguards in Practice", "Protecting Critical Infrastructure"]),
+            [
+                f"Threat actors routinely target misconfigured interfaces and unmanaged third-party dependencies. Accordingly, modern deployments embed least-privilege access and continuous monitoring from day one.",
+                f"Meanwhile, incident response teams benefit from correlated alerts that filter out routine noise. Faster containment limits operational downtime and reputational exposure.",
+            ],
+        ),
+        (
+            _pick(rng, ["Cost Economics and Capital Efficiency", "Measuring Operational ROI", "Budget Discipline at Scale"]),
+            [
+                f"Chief financial and information officers closely track total cost of ownership across software portfolios. However, consolidating overlapping tools quickly offsets initial implementation expenses.",
+                f"For instance, automating manual verification steps frees scarce engineering talent for higher-value product work. Lower operational drag strengthens quarterly margins.",
+            ],
+        ),
+        (
+            _pick(rng, ["Platform Integration and Interoperability", "Connecting Modern Enterprise Stacks", "Reducing Workflow Friction"]),
+            [
+                f"Siloed systems force specialists to reconcile conflicting spreadsheets across departments. Instead, API-first architectures synchronize operational state reliably in real time.",
+                f"Specifically, clean data pipelines eliminate duplicate entry errors across security, finance, and operations dashboards. Smooth integration accelerates everyday execution.",
+            ],
+        ),
+        (
+            _pick(rng, ["Vendor Evaluation and Procurement", "Third-Party Risk Accountability", "Building Resilient Supply Chains"]),
+            [
+                f"Enterprise ecosystems depend heavily on external cloud, data, and software partners. Notably, {f3}.",
+                f"Therefore, procurement and risk teams require verifiable security attestations and transparent SLAs before onboarding vendors. Ongoing monitoring catches drift early.",
+            ],
+        ),
+        (
+            _pick(rng, ["Execution Roadmap and Phased Rollout", "Change Enablement Across Teams", "Operationalizing New Standards"]),
+            [
+                f"Attempting to overhaul every enterprise system simultaneously often stalls mid-rollout. Rather, scoped pilot deployments validate reliability before expanding across divisions.",
+                f"Furthermore, {f4}. Clear milestone ownership keeps technical and business stakeholders aligned throughout transition.",
+            ],
+        ),
+        (
+            _pick(rng, ["Data Privacy and Ethical Stewardship", "Accountable Automation Standards", "Transparency Across Systems"]),
+            [
+                f"Customers and regulators alike expect strict stewardship over sensitive operational and personal data. Consequently, role-based access rules and data minimization stay foundational.",
+                f"Similarly, regular model and control reviews verify that automated workflows remain explainable and fair. Trustworthy governance sustains long-term market credibility.",
+            ],
+        ),
+    ]
+
+    closings = [
+        (
+            f"Strategic Outlook for {kw}",
+            [
+                f"Ultimately, insights reported by {outlet} confirm that {kw_low} remains central under the {angle_name.lower()} lens. Enterprises pairing sound architecture with disciplined governance will sustain durable advantage.",
+                f"Looking ahead, continued investment in {kw_low} equips leadership teams to navigate evolving market and regulatory demands confidently.",
+            ],
+        ),
+        (
+            f"What Comes Next for {kw}",
+            [
+                f"In conclusion, developments highlighted by {outlet} underscore how {kw_low} is maturing into an essential operational pillar. Organizations establishing clear standards today position themselves for resilient growth.",
+                f"Going forward, balancing automation speed with verifiable controls will keep {kw_low} at the core of enterprise modernization.",
+            ],
+        ),
+    ]
+
+    chosen_open = _pick(rng, openings)
+    chosen_mid = rng.sample(middle_pool, 4)
+    chosen_close = _pick(rng, closings)
+    return [chosen_open] + chosen_mid + [chosen_close]
+
+
 def generate_varied_procedural_draft(
     topic_name: str,
     research_articles: List[Dict[str, Any]],
     rules: Any,
-    is_hr: bool,
+    is_hr: bool = False,
     deviation_angle_instruction: Optional[str] = None,
     avoid_titles: Optional[List[str]] = None,
     angle_seed: Optional[int] = None,
+    domain_mode: Optional[str] = None,
+    preserve_custom_categories: bool = False,
 ) -> Dict[str, Any]:
     """
     Generate a unique, source-grounded, Yoast-compliant draft using combinatorial
-    section selection and varied wording so cross-article overlap stays low.
+    section selection and varied wording across 'hr', 'medical', or 'tech_business' domains.
     """
+    mode = domain_mode or ("hr" if is_hr else "medical")
+    is_hr_mode = (mode == "hr")
+    is_med_mode = (mode == "medical")
+
+    default_url = (
+        "https://thehrreview.com/insights"
+        if is_hr_mode
+        else ("https://pubmed.ncbi.nlm.nih.gov/" if is_med_mode else "https://www.ciodive.com/")
+    )
+    default_source = (
+        "Workforce Industry Report"
+        if is_hr_mode
+        else ("Peer-Reviewed Medical Journal" if is_med_mode else "Enterprise Industry Briefing")
+    )
+    default_domain = (
+        "thehrreview.com"
+        if is_hr_mode
+        else ("pubmed.ncbi.nlm.nih.gov" if is_med_mode else "ciodive.com")
+    )
+
     primary_article = research_articles[0] if research_articles else {
         "title": f"Developments in {topic_name}",
-        "url": "https://thehrreview.com/insights" if is_hr else "https://pubmed.ncbi.nlm.nih.gov/",
-        "source": "Workforce Industry Report" if is_hr else "Peer-Reviewed Medical Journal",
-        "source_domain": "thehrreview.com" if is_hr else "pubmed.ncbi.nlm.nih.gov",
+        "url": default_url,
+        "source": default_source,
+        "source_domain": default_domain,
         "key_claims": [],
     }
 
@@ -640,25 +795,30 @@ def generate_varied_procedural_draft(
     story_ref_low = _lowercase_lead(story_ref) if story_ref else topic_name.lower()
 
     raw_source = (primary_article.get("source") or "").strip()
-    if is_hr and raw_source in ("", "Clinical Medical Review", "Peer-Reviewed Medical Literature"):
-        outlet = "Workforce Industry Research"
-    elif not is_hr and not raw_source:
-        outlet = "Peer-Reviewed Medical Literature"
+    if not is_med_mode and raw_source in ("", "Clinical Medical Review", "Peer-Reviewed Medical Literature"):
+        outlet = default_source
+    elif is_med_mode and not raw_source:
+        outlet = default_source
     else:
         outlet = raw_source
 
-    facts = extract_source_facts(research_articles, is_hr=is_hr, topic_name=topic_name)
-    focus_keyphrase = derive_unique_keyphrase(topic_name, research_articles, is_hr=is_hr, avoid_titles=avoid_titles)
+    facts = extract_source_facts(research_articles, is_hr=(not is_med_mode), topic_name=topic_name)
+    focus_keyphrase = derive_unique_keyphrase(
+        topic_name,
+        research_articles,
+        is_hr=(not is_med_mode),
+        avoid_titles=avoid_titles,
+    )
     kw_low = focus_keyphrase.lower()
 
-    angles = HR_ANGLES if is_hr else MED_ANGLES
+    angles = HR_ANGLES if is_hr_mode else (MED_ANGLES if is_med_mode else TECH_BUSINESS_ANGLES)
     base_hash = int(hashlib.sha256(f"{topic_name}|{raw_title}|{focus_keyphrase}".encode("utf-8")).hexdigest()[:12], 16)
     seed_val = base_hash + (angle_seed or 0) * 97 + (53 if deviation_angle_instruction else 0)
     rng = random.Random(seed_val)
     angle_idx = seed_val % len(angles)
     angle_name = angles[angle_idx]
 
-    if is_hr:
+    if is_hr_mode:
         headline_patterns = [
             f"{focus_keyphrase}: New {outlet} Insights on {angle_name}",
             f"{focus_keyphrase} Priorities Shift as {outlet} Reports Workforce Trends",
@@ -673,7 +833,7 @@ def generate_varied_procedural_draft(
             f"{focus_keyphrase} Playbook: Turning {outlet} Data Into Action",
             f"What {outlet} Signals About {focus_keyphrase} in 2026",
         ]
-    else:
+    elif is_med_mode:
         headline_patterns = [
             f"{focus_keyphrase}: New {outlet} Data Highlights {angle_name}",
             f"How {focus_keyphrase} Advances {angle_name} in Recent Research",
@@ -683,6 +843,17 @@ def generate_varied_procedural_draft(
             f"What {focus_keyphrase} Means for Modern {angle_name}",
             f"{focus_keyphrase} Findings From {outlet} Inform Care Standards",
             f"Inside {focus_keyphrase}: Evidence on {angle_name.split('&')[0].strip()}",
+        ]
+    else:
+        headline_patterns = [
+            f"{focus_keyphrase}: New {outlet} Briefing on {angle_name}",
+            f"How {focus_keyphrase} Evolves Under {angle_name} Demands",
+            f"{focus_keyphrase} Strategy: Key Signals From {outlet}",
+            f"Why {focus_keyphrase} Matters for Modern {angle_name}",
+            f"Inside {focus_keyphrase}: Enterprise Takeaways From {outlet}",
+            f"Navigating {focus_keyphrase}: {outlet} Insights on {angle_name.split('&')[0].strip()}",
+            f"{focus_keyphrase} Benchmark: What Enterprise Leaders Prioritize",
+            f"{focus_keyphrase} Playbook: Turning {outlet} Analysis Into Action",
         ]
 
     # Pick a headline pattern whose template wording wasn't used in recent avoid_titles
@@ -702,16 +873,18 @@ def generate_varied_procedural_draft(
             headline = cand
             break
 
-    if not is_hr and not headline.endswith("."):
+    if is_med_mode and not headline.endswith("."):
         headline = headline.rstrip(". ")
 
     slug = build_clean_slug(focus_keyphrase, headline, topic_name)
 
-    domain = _choose_domain(topic_name) if not is_hr else "hr_workforce"
-    if is_hr:
+    domain = _choose_domain(topic_name) if is_med_mode else mode
+    if is_hr_mode:
         sections = _hr_sections(rng, focus_keyphrase, kw_low, outlet, story_ref_low, facts, angle_name)
-    else:
+    elif is_med_mode:
         sections = _med_sections(rng, focus_keyphrase, kw_low, outlet, story_ref_low, facts, domain, angle_name)
+    else:
+        sections = _tech_business_sections(rng, focus_keyphrase, kw_low, outlet, story_ref_low, facts, angle_name)
 
     html_parts: List[str] = []
     for sec_title, paras in sections:
@@ -738,7 +911,7 @@ def generate_varied_procedural_draft(
     if len(meta_title) > 60:
         meta_title = meta_title[:57].rstrip() + "..."
     elif len(meta_title) < 40:
-        suffix = " | Workforce Brief" if is_hr else " | Clinical Review"
+        suffix = " | Workforce Brief" if is_hr_mode else (" | Clinical Review" if is_med_mode else " | Executive Brief")
         meta_title = f"{meta_title}{suffix}"[:60]
 
     meta_desc_variants = [
@@ -750,14 +923,18 @@ def generate_varied_procedural_draft(
     if len(meta_description) > 155:
         meta_description = meta_description[:152].rstrip() + "..."
     elif len(meta_description) < 125:
-        extra = " Learn key policy and team outcomes." if is_hr else " Learn key trial endpoints and safety data."
+        extra = (
+            " Learn key policy and team outcomes."
+            if is_hr_mode
+            else (" Learn key trial endpoints and safety data." if is_med_mode else " Learn key governance and operational outcomes.")
+        )
         meta_description = (meta_description.rstrip(".") + "." + extra)[:155]
 
     sources_used = [
         {
             "title": art.get("title"),
             "url": art.get("url"),
-            "domain": art.get("source_domain") or ("shrm.org" if is_hr else "pubmed.ncbi.nlm.nih.gov"),
+            "domain": art.get("source_domain") or default_domain,
         }
         for art in (research_articles or [])
         if art.get("url")
@@ -766,8 +943,8 @@ def generate_varied_procedural_draft(
         sources_used.append(
             {
                 "title": primary_article.get("title", f"Report on {topic_name}"),
-                "url": primary_article.get("url", "https://thehrreview.com/insights" if is_hr else "https://pubmed.ncbi.nlm.nih.gov/"),
-                "domain": primary_article.get("source_domain", "thehrreview.com" if is_hr else "pubmed.ncbi.nlm.nih.gov"),
+                "url": primary_article.get("url", default_url),
+                "domain": primary_article.get("source_domain", default_domain),
             }
         )
 
@@ -775,15 +952,23 @@ def generate_varied_procedural_draft(
         f"{outlet} highlights {kw_low} through a focus on {angle_name.lower()}.",
         f"Key evidence notes: {facts[0][:140]}.",
         f"Practical execution aligns {kw_low} policies with measurable accountability."
-        if is_hr
-        else f"Validated endpoints guide safer integration of {kw_low} in clinical workflows.",
+        if is_hr_mode
+        else (
+            f"Validated endpoints guide safer integration of {kw_low} in clinical workflows."
+            if is_med_mode
+            else f"Disciplined architecture aligns {kw_low} initiatives with measurable governance."
+        ),
     ]
 
-    wp_categories = normalize_categories_for_wp([topic_name])
+    wp_categories = normalize_categories_for_wp([topic_name], preserve_custom=preserve_custom_categories)
     tags = (
         [kw_low, topic_name.lower(), angle_name.split("&")[0].strip().lower(), "workforce-strategy"]
-        if is_hr
-        else [kw_low, topic_name.lower(), domain.replace("_", "-"), "clinical-evidence"]
+        if is_hr_mode
+        else (
+            [kw_low, topic_name.lower(), domain.replace("_", "-"), "clinical-evidence"]
+            if is_med_mode
+            else [kw_low, topic_name.lower(), angle_name.split("&")[0].strip().lower(), "enterprise-strategy"]
+        )
     )
     # Deduplicate tags preserving order
     dedup_tags: List[str] = []
@@ -804,5 +989,6 @@ def generate_varied_procedural_draft(
         "key_takeaways": takeaways,
         "disclaimer": getattr(rules, "disclaimer_text", ""),
         "sources_used": sources_used,
-        "is_hr": is_hr,
+        "is_hr": is_hr_mode,
+        "domain_mode": mode,
     }

@@ -2,10 +2,13 @@ import React, { useState } from 'react';
 import { 
   Globe, Plus, CheckCircle2, AlertCircle, RefreshCw, 
   ExternalLink, Layers, FileText, Send, Sparkles, 
-  Settings2, Trash2, Key, Check, Shield, Clock, HelpCircle, Eye
+  Settings2, Trash2, Key, Check, Shield, Clock, HelpCircle, Eye,
+  Sliders, Download, Copy
 } from 'lucide-react';
 import { authFetch } from '../apiClient';
 import SiteInspectorModal from './SiteInspectorModal';
+
+const DEFAULT_PULSE_SYNC_KEY = 'k60pRp6jNGAf9CdjexXHfsofXGqzlyoq';
 
 export default function SiteManager({ 
   sites, 
@@ -14,23 +17,27 @@ export default function SiteManager({
   onRefresh, 
   onTriggerRun 
 }) {
+  const safeSites = Array.isArray(sites) ? sites : [];
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingSite, setEditingSite] = useState(null);
   const [inspectingSite, setInspectingSite] = useState(null);
   const [testResults, setTestResults] = useState({});
   const [testingSiteId, setTestingSiteId] = useState(null);
+  const [syncingSiteId, setSyncingSiteId] = useState(null);
   const [seedingPresetSiteId, setSeedingPresetSiteId] = useState(null);
   const [actionSuccessMsg, setActionSuccessMsg] = useState('');
+  const [actionErrorMsg, setActionErrorMsg] = useState('');
 
-  // New Site Form state
+  // New Site Form state (pre-filled with default Pulse Content Sync key for 1-step onboarding)
   const [formData, setFormData] = useState({
     name: '',
     slug: '',
     wp_url: '',
-    wp_api_key: '',
+    wp_api_key: DEFAULT_PULSE_SYNC_KEY,
     description: '',
     auto_push_to_wp: false,
     is_scheduler_enabled: false,
+    auto_sync_categories: true,
     preset: 'none'
   });
 
@@ -38,9 +45,14 @@ export default function SiteManager({
   const [modalTestResult, setModalTestResult] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const showNotification = (msg) => {
-    setActionSuccessMsg(msg);
-    setTimeout(() => setActionSuccessMsg(''), 3500);
+  const showNotification = (msg, isError = false) => {
+    if (isError) {
+      setActionErrorMsg(msg);
+      setTimeout(() => setActionErrorMsg(''), 5500);
+    } else {
+      setActionSuccessMsg(msg);
+      setTimeout(() => setActionSuccessMsg(''), 5500);
+    }
   };
 
   const handleTestConnection = async (siteId) => {
@@ -59,24 +71,48 @@ export default function SiteManager({
     }
   };
 
+  const handleSyncSiteCategories = async (site) => {
+    setSyncingSiteId(site.id);
+    try {
+      const res = await authFetch(`/api/sites/${site.id}/sync-categories`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || 'Could not pull categories from WordPress. Ensure Pulse Content Sync v2.9.0 is active.');
+      }
+      showNotification(data.message || `Synced ${data.newly_imported_topics || 0} categories from ${site.name}!`);
+      if (onRefresh) onRefresh();
+    } catch (err) {
+      showNotification(`${site.name}: ${err.message}`, true);
+    } finally {
+      setSyncingSiteId(null);
+    }
+  };
+
   const handleTestModalConnection = async () => {
     if (!formData.wp_url || !formData.wp_api_key) {
-      alert('Please enter both the WordPress URL and API Key first.');
+      setModalTestResult({ connected: false, message: 'Please enter both the WordPress URL and Secret Key first.' });
       return;
     }
     setModalTesting(true);
     setModalTestResult(null);
     try {
-      const res = await authFetch('/api/settings/test-wordpress', {
+      const res = await authFetch('/api/sites/test-connection', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          wordpress_url: formData.wp_url,
-          wordpress_api_key: formData.wp_api_key
+          wp_url: formData.wp_url.trim(),
+          wp_api_key: formData.wp_api_key.trim()
         })
       });
       const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || 'Connection check failed');
+      }
       setModalTestResult(data);
+      // Auto-fill website name if user left it empty and WordPress returned one
+      if (data.connected && data.site_name && !formData.name.trim()) {
+        setFormData(prev => ({ ...prev, name: data.site_name }));
+      }
     } catch (err) {
       setModalTestResult({ connected: false, message: err.message });
     } finally {
@@ -92,7 +128,7 @@ export default function SiteManager({
         name: formData.name.trim(),
         slug: formData.slug.trim() || undefined,
         wp_url: formData.wp_url.trim(),
-        wp_api_key: formData.wp_api_key.trim(),
+        wp_api_key: (formData.wp_api_key || DEFAULT_PULSE_SYNC_KEY).trim(),
         description: formData.description.trim() || undefined,
         auto_push_to_wp: formData.auto_push_to_wp,
         is_scheduler_enabled: formData.is_scheduler_enabled,
@@ -107,6 +143,22 @@ export default function SiteManager({
       const newSite = await res.json();
       if (!res.ok) throw new Error(newSite.detail || 'Failed to create website');
 
+      let syncNote = '';
+      // Auto-sync live WordPress categories if enabled
+      if (formData.auto_sync_categories) {
+        try {
+          const syncRes = await authFetch(`/api/sites/${newSite.id}/sync-categories`, { method: 'POST' });
+          const syncData = await syncRes.json().catch(() => ({}));
+          if (syncRes.ok && syncData.success) {
+            syncNote = ` Imported ${syncData.newly_imported_topics} live WordPress categories.`;
+          } else {
+            syncNote = ' (Install/activate Pulse Content Sync on WordPress, then click "Sync Categories" to import categories.)';
+          }
+        } catch (_syncErr) {
+          syncNote = ' (Install/activate Pulse Content Sync on WordPress, then click "Sync Categories" to import categories.)';
+        }
+      }
+
       // Seed preset topics if requested
       if (formData.preset && formData.preset !== 'none') {
         await authFetch(`/api/sites/${newSite.id}/seed-presets?preset_type=${formData.preset}`, {
@@ -116,13 +168,13 @@ export default function SiteManager({
 
       setShowAddModal(false);
       setFormData({
-        name: '', slug: '', wp_url: '', wp_api_key: '',
+        name: '', slug: '', wp_url: '', wp_api_key: DEFAULT_PULSE_SYNC_KEY,
         description: '', auto_push_to_wp: false,
-        is_scheduler_enabled: false, preset: 'none'
+        is_scheduler_enabled: false, auto_sync_categories: true, preset: 'none'
       });
       setModalTestResult(null);
-      showNotification(`Successfully connected website: ${newSite.name}!`);
-      onRefresh();
+      showNotification(`Connected website "${newSite.name}"!${syncNote}`);
+      if (onRefresh) onRefresh();
     } catch (err) {
       alert('Error: ' + err.message);
     } finally {
@@ -239,7 +291,7 @@ export default function SiteManager({
         </div>
       </div>
 
-      {/* Success Notification Alert */}
+      {/* Success / Error Notification Alerts */}
       {actionSuccessMsg && (
         <div style={{
           background: 'rgba(16, 185, 129, 0.15)',
@@ -254,6 +306,23 @@ export default function SiteManager({
         }}>
           <CheckCircle2 size={18} />
           <span>{actionSuccessMsg}</span>
+        </div>
+      )}
+
+      {actionErrorMsg && (
+        <div style={{
+          background: 'rgba(244, 63, 94, 0.15)',
+          border: '1px solid rgba(244, 63, 94, 0.4)',
+          color: '#fda4af',
+          padding: '12px 18px',
+          borderRadius: '10px',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '10px',
+          fontSize: '0.9rem'
+        }}>
+          <AlertCircle size={18} />
+          <span>{actionErrorMsg}</span>
         </div>
       )}
 
@@ -280,25 +349,25 @@ export default function SiteManager({
           <Shield size={22} style={{ color: '#818cf8', flexShrink: 0 }} />
           <div>
             <h4 style={{ color: '#fff', fontSize: '0.92rem', fontWeight: '600' }}>
-              Stealth Connector Plugin (v2.8.4 by Krish Goswami)
+              Stealth Connector Plugin (v2.9.0 by Krish Goswami)
             </h4>
             <p style={{ color: 'var(--text-secondary)', fontSize: '0.8rem', margin: 0 }}>
-              Install this plugin on any WordPress site you connect. It establishes the secure REST endpoint and bypasses host firewalls.
+              Upload &amp; activate on any WordPress site. Pre-configured with default Sync Key <code>{DEFAULT_PULSE_SYNC_KEY}</code> for instant 1-click connection &amp; category sync.
             </p>
           </div>
         </div>
         <a 
           href="/api/download-plugin" 
           className="btn btn-secondary"
-          style={{ fontSize: '0.82rem', padding: '6px 14px', textDecoration: 'none' }}
+          style={{ fontSize: '0.82rem', padding: '6px 14px', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
         >
-          Download Plugin Zip
+          <Download size={14} /> Download Plugin Zip
         </a>
       </div>
 
       {/* Websites Grid */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(420px, 1fr))', gap: '22px' }}>
-        {sites.map(site => {
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(380px, 1fr))', gap: '22px' }}>
+        {safeSites.map(site => {
           const isSelected = selectedSiteId === site.id;
           const isPrimary = site.id === 1;
           const testResult = testResults[site.id];
@@ -512,7 +581,12 @@ export default function SiteManager({
                     gap: '8px'
                   }}>
                     {testResult.connected ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
-                    <span>{testResult.message}</span>
+                    <span>
+                      {testResult.message}
+                      {testResult.connected && (testResult.categories_count !== undefined && testResult.categories_count !== null) && (
+                        <> ({testResult.site_name || site.name} &bull; v{testResult.plugin_version || '2.9.0'} &bull; {testResult.categories_count} WP categories)</>
+                      )}
+                    </span>
                   </div>
 
                   {!testResult.connected && (testResult.message?.includes('ConnectTimeout') || testResult.message?.includes('cloud network block')) && (
@@ -543,7 +617,7 @@ export default function SiteManager({
 
               {/* Action Buttons Toolbar */}
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid var(--border-subtle)', paddingTop: '16px', marginTop: 'auto', gap: '8px', flexWrap: 'wrap' }}>
-                <div style={{ display: 'flex', gap: '8px' }}>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                   <button
                     className="btn btn-secondary"
                     onClick={() => handleTestConnection(site.id)}
@@ -553,6 +627,17 @@ export default function SiteManager({
                   >
                     {testingSiteId === site.id ? <RefreshCw size={13} className="spin" /> : <Globe size={13} />}
                     Test Health
+                  </button>
+
+                  <button
+                    className="btn btn-secondary"
+                    onClick={() => handleSyncSiteCategories(site)}
+                    disabled={syncingSiteId === site.id}
+                    style={{ fontSize: '0.78rem', padding: '6px 12px' }}
+                    title="Pull live WordPress categories into Topics for this website"
+                  >
+                    <Sparkles size={13} style={{ color: '#a855f7' }} />
+                    {syncingSiteId === site.id ? 'Syncing...' : 'Sync Categories'}
                   </button>
 
                   <button
@@ -601,11 +686,13 @@ export default function SiteManager({
                       defaultValue=""
                     >
                       <option value="" disabled>+ Add Presets...</option>
-                      <option value="hr_workforce">HR & Workforce (6)</option>
-                      <option value="tech_ai">AI & Tech (5)</option>
-                      <option value="finance_crypto">Finance & Crypto (5)</option>
+                      <option value="cio_enterprise">CIO &amp; Enterprise Tech (5)</option>
+                      <option value="grc_compliance">GRC &amp; Risk Compliance (5)</option>
+                      <option value="hr_workforce">HR &amp; Workforce (6)</option>
+                      <option value="tech_ai">AI &amp; Tech (5)</option>
+                      <option value="finance_crypto">Finance &amp; Crypto (5)</option>
                       <option value="clean_energy">Clean Energy (5)</option>
-                      <option value="lifestyle">Lifestyle & Longevity (5)</option>
+                      <option value="lifestyle">Lifestyle &amp; Longevity (5)</option>
                     </select>
                   )}
 
@@ -657,6 +744,30 @@ export default function SiteManager({
             </div>
 
             <form onSubmit={handleCreateSite} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              {/* Quick Plugin Step-by-Step Banner */}
+              <div style={{
+                background: 'rgba(99, 102, 241, 0.1)',
+                border: '1px solid rgba(99, 102, 241, 0.3)',
+                borderRadius: '10px',
+                padding: '12px 14px',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '12px',
+                flexWrap: 'wrap'
+              }}>
+                <div style={{ fontSize: '0.78rem', color: '#cbd5e1', lineHeight: 1.45, flex: 1 }}>
+                  <strong style={{ color: '#a5b4fc' }}>Step 1 (WordPress):</strong> Upload &amp; activate <strong>Pulse Content Sync v2.9.0</strong> in WP Admin &rarr; Plugins &rarr; Add New. The default key below works automatically.
+                </div>
+                <a
+                  href="/api/download-plugin"
+                  className="btn btn-secondary"
+                  style={{ fontSize: '0.76rem', padding: '5px 12px', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}
+                >
+                  <Download size={13} /> Download Plugin
+                </a>
+              </div>
+
               <div>
                 <label style={{ display: 'block', fontSize: '0.82rem', color: 'var(--text-secondary)', marginBottom: '6px' }}>
                   Website Name *
@@ -664,7 +775,7 @@ export default function SiteManager({
                 <input
                   type="text"
                   className="form-input"
-                  placeholder="e.g. TechPulse AI, GreenTech Chronicle"
+                  placeholder="e.g. CIO Tech Insight, GRC Tech, HR Tech"
                   value={formData.name}
                   onChange={e => setFormData({ ...formData, name: e.target.value })}
                   required
@@ -678,38 +789,51 @@ export default function SiteManager({
                 <input
                   type="url"
                   className="form-input"
-                  placeholder="e.g. https://techpulse.ai or http://example.com/site2"
+                  placeholder="e.g. https://ciotechinsight.com"
                   value={formData.wp_url}
                   onChange={e => setFormData({ ...formData, wp_url: e.target.value })}
                   required
                 />
                 <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                  Must have the stealth Pulse Content Sync plugin activated.
+                  Paste the site URL (e.g. https://yoursite.com). Works with both HTTPS and subdirectory installs.
+                </span>
+              </div>
+
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                  <label style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                    WordPress Stealth API Key (<code>X-Pulse-Sync-Key</code>) *
+                  </label>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => setFormData({ ...formData, wp_api_key: DEFAULT_PULSE_SYNC_KEY })}
+                    style={{ fontSize: '0.72rem', padding: '2px 8px', color: '#38bdf8' }}
+                  >
+                    Use Default Plugin Key
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  className="form-input"
+                  placeholder="Default key from Pulse Content Sync plugin"
+                  value={formData.wp_api_key}
+                  onChange={e => setFormData({ ...formData, wp_api_key: e.target.value })}
+                  required
+                />
+                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                  Pre-filled with the plugin&apos;s built-in key. Only change if you clicked Regenerate in WP Admin &rarr; Settings &rarr; Pulse Sync.
                 </span>
               </div>
 
               <div>
                 <label style={{ display: 'block', fontSize: '0.82rem', color: 'var(--text-secondary)', marginBottom: '6px' }}>
-                  WordPress Stealth API Key (`X-Pulse-Sync-Key`) *
+                  Niche &amp; Focus Description
                 </label>
                 <input
                   type="text"
                   className="form-input"
-                  placeholder="Secret key generated in WP Admin -> Settings -> Pulse Sync"
-                  value={formData.wp_api_key}
-                  onChange={e => setFormData({ ...formData, wp_api_key: e.target.value })}
-                  required
-                />
-              </div>
-
-              <div>
-                <label style={{ display: 'block', fontSize: '0.82rem', color: 'var(--text-secondary)', marginBottom: '6px' }}>
-                  Niche & Focus Description
-                </label>
-                <input
-                  type="text"
-                  className="form-input"
-                  placeholder="e.g. Enterprise AI, Cloud Infrastructure, Machine Learning Breakthroughs"
+                  placeholder="e.g. Enterprise CIO Technology, GRC Cybersecurity & Compliance, HR Tech"
                   value={formData.description}
                   onChange={e => setFormData({ ...formData, description: e.target.value })}
                 />
@@ -717,24 +841,35 @@ export default function SiteManager({
 
               <div>
                 <label style={{ display: 'block', fontSize: '0.82rem', color: 'var(--text-secondary)', marginBottom: '6px' }}>
-                  Starter Topics Preset (Optional)
+                  Starter Topics Preset (Optional — Live WP categories also sync automatically)
                 </label>
                 <select
                   className="form-input"
                   value={formData.preset}
                   onChange={e => setFormData({ ...formData, preset: e.target.value })}
                 >
-                  <option value="none">None (I will configure topics manually)</option>
-                  <option value="hr_workforce">Human Resources & Workforce (6 topics)</option>
-                  <option value="tech_ai">Artificial Intelligence & Tech (5 topics)</option>
-                  <option value="finance_crypto">Finance, DeFi & Crypto (5 topics)</option>
-                  <option value="clean_energy">Clean Energy & Sustainability (5 topics)</option>
-                  <option value="lifestyle">Health & Longevity (5 topics)</option>
+                  <option value="none">Auto-Sync Live Categories from WordPress Only</option>
+                  <option value="cio_enterprise">CIO &amp; Enterprise Tech (5 topics)</option>
+                  <option value="grc_compliance">GRC &amp; Risk Compliance (5 topics)</option>
+                  <option value="hr_workforce">Human Resources &amp; Workforce (6 topics)</option>
+                  <option value="tech_ai">Artificial Intelligence &amp; Tech (5 topics)</option>
+                  <option value="finance_crypto">Finance, DeFi &amp; Crypto (5 topics)</option>
+                  <option value="clean_energy">Clean Energy &amp; Sustainability (5 topics)</option>
+                  <option value="lifestyle">Health &amp; Longevity (5 topics)</option>
                 </select>
               </div>
 
-              {/* Safety Toggles */}
+              {/* Safety & Sync Toggles */}
               <div style={{ background: 'var(--bg-surface)', padding: '14px', borderRadius: '8px', display: 'flex', flexDirection: 'column', gap: '12px', border: '1px solid var(--border-subtle)' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '0.85rem', color: '#34d399', cursor: 'pointer', fontWeight: '500' }}>
+                  <input
+                    type="checkbox"
+                    checked={formData.auto_sync_categories}
+                    onChange={e => setFormData({ ...formData, auto_sync_categories: e.target.checked })}
+                  />
+                  Auto-import live WordPress categories into Topics upon connect (Recommended)
+                </label>
+
                 <label style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '0.85rem', color: '#fff', cursor: 'pointer' }}>
                   <input
                     type="checkbox"
@@ -757,14 +892,19 @@ export default function SiteManager({
               {/* Modal Test Result */}
               {modalTestResult && (
                 <div style={{
-                  padding: '10px',
+                  padding: '10px 12px',
                   borderRadius: '8px',
                   fontSize: '0.8rem',
                   background: modalTestResult.connected ? 'rgba(16, 185, 129, 0.12)' : 'rgba(244, 63, 94, 0.12)',
                   color: modalTestResult.connected ? '#34d399' : '#f87171',
                   border: modalTestResult.connected ? '1px solid rgba(16, 185, 129, 0.3)' : '1px solid rgba(244, 63, 94, 0.3)'
                 }}>
-                  {modalTestResult.message}
+                  <div>{modalTestResult.message}</div>
+                  {modalTestResult.connected && (
+                    <div style={{ marginTop: '4px', fontSize: '0.75rem', color: '#cbd5e1' }}>
+                      Detected: <strong>{modalTestResult.site_name || 'WordPress'}</strong> &bull; WP {modalTestResult.wordpress_version || '6.x'} &bull; Plugin v{modalTestResult.plugin_version || '2.9.0'} &bull; <strong>{modalTestResult.categories_count ?? 0} categories ready to sync</strong>
+                    </div>
+                  )}
                 </div>
               )}
 

@@ -113,8 +113,21 @@ class PublishingPipeline:
             past_source_titles = [t for t in past_source_res.scalars().all() if t]
             historical_titles = past_post_titles + past_source_titles
 
+            # Determine target site domain mode ('hr', 'medical', or 'tech_business')
+            from backend.services.free_search_provider import FreeOnlineSearchProvider
+            domain_mode = FreeOnlineSearchProvider.detect_domain_mode(
+                topic.name,
+                site_name=site_name,
+                site_description=site.description if site else None,
+                rules_name=rules.name if rules else None,
+                site_id=site_id
+            )
+            is_hr_site = (domain_mode == "hr")
+            is_tech_biz_site = (domain_mode == "tech_business")
+            is_custom_site = site_id not in (1, 2)
+
             # 4. Research Phase (Filtering all previously covered URLs and stories)
-            log_step("RESEARCH", f"Searching recent news using provider '{settings.SEARCH_PROVIDER}' (Lookback: {topic.lookback_days} days)...")
+            log_step("RESEARCH", f"Searching recent news using provider '{settings.SEARCH_PROVIDER}' (Lookback: {topic.lookback_days} days, Mode: {domain_mode})...")
             research_articles = await self.research_engine.execute_research(
                 topic_name=topic.name,
                 keywords=topic.keywords,
@@ -123,15 +136,8 @@ class PublishingPipeline:
                 domain_blocklist=topic.domain_blocklist,
                 max_articles=4,
                 excluded_url_hashes=historical_url_hashes,
-                excluded_titles=historical_titles
-            )
-
-            # Determine if this run belongs to an HR/workforce publication or topic
-            from backend.services.free_search_provider import FreeOnlineSearchProvider
-            is_hr_site = (
-                (site and "thehrreview" in (site.slug or "").lower()) or
-                (site and "hr" in (site.name or "").lower()) or
-                FreeOnlineSearchProvider._is_hr_workforce_query(topic.name)
+                excluded_titles=historical_titles,
+                domain_mode=domain_mode
             )
 
             # If all primary keyword stories were already covered, rotate to distinct sub-niches
@@ -143,6 +149,14 @@ class PublishingPipeline:
                         f"{topic.name} enterprise policy adoption",
                         f"{topic.name} employee experience best practices",
                         f"{topic.name} human resources leadership analysis"
+                    ]
+                elif is_tech_biz_site:
+                    sub_niches = [
+                        f"{topic.name} enterprise strategy trends",
+                        f"{topic.name} cybersecurity governance update",
+                        f"{topic.name} compliance policy analysis",
+                        f"{topic.name} technology adoption benchmark",
+                        f"{topic.name} industry briefing"
                     ]
                 else:
                     sub_niches = [
@@ -162,7 +176,8 @@ class PublishingPipeline:
                         domain_blocklist=topic.domain_blocklist,
                         max_articles=4,
                         excluded_url_hashes=historical_url_hashes,
-                        excluded_titles=historical_titles
+                        excluded_titles=historical_titles,
+                        domain_mode=domain_mode
                     )
                     if research_articles:
                         break
@@ -177,7 +192,11 @@ class PublishingPipeline:
                 await session.commit()
                 return {"success": False, "run_id": run_id, "message": msg}
 
-            domain_desc = "human capital insights" if is_hr_site else "verified clinical findings"
+            domain_desc = (
+                "human capital insights"
+                if is_hr_site
+                else ("enterprise industry intelligence" if is_tech_biz_site else "verified clinical findings")
+            )
             log_step("RESEARCH_SUCCESS", f"Retrieved {len(research_articles)} fresh, distinct articles with {domain_desc}.")
 
             # Save Research Articles in DB
@@ -211,7 +230,11 @@ class PublishingPipeline:
                 extra_niches = (
                     [f"{topic.name} employer survey report", f"{topic.name} workplace leadership case study"]
                     if is_hr_site
-                    else [f"{topic.name} multicenter outcomes study", f"{topic.name} diagnostic precision clinical report"]
+                    else (
+                        [f"{topic.name} enterprise adoption report", f"{topic.name} governance compliance analysis"]
+                        if is_tech_biz_site
+                        else [f"{topic.name} multicenter outcomes study", f"{topic.name} diagnostic precision clinical report"]
+                    )
                 )
                 for niche in extra_niches:
                     fresh_articles = await self.research_engine.execute_research(
@@ -222,7 +245,8 @@ class PublishingPipeline:
                         domain_blocklist=topic.domain_blocklist,
                         max_articles=4,
                         excluded_url_hashes=historical_url_hashes,
-                        excluded_titles=historical_titles + candidate_titles
+                        excluded_titles=historical_titles + candidate_titles,
+                        domain_mode=domain_mode
                     )
                     if fresh_articles:
                         f_dup, f_reason = await self.dedup_engine.check_pre_generation_duplicate(
@@ -252,6 +276,8 @@ class PublishingPipeline:
             if is_dup:
                 if is_hr_site:
                     re_angle_directive = "This story has had prior coverage. You MUST adopt a fresh, distinct perspective focusing on workforce culture, change management, employee satisfaction, and strategic enterprise impact."
+                elif is_tech_biz_site:
+                    re_angle_directive = "This story has had prior coverage. You MUST adopt a fresh, distinct executive perspective focusing on risk governance, platform architecture, regulatory readiness, and operational ROI."
                 else:
                     re_angle_directive = "This story has had prior coverage. You MUST adopt a fresh, distinct clinical perspective focusing on patient accessibility, health economics, and ongoing longitudinal safety questions."
 
@@ -263,7 +289,10 @@ class PublishingPipeline:
                 deviation_angle_instruction=re_angle_directive,
                 site_name=site_name,
                 avoid_titles=past_post_titles[-15:],
-                angle_seed=base_angle_seed
+                angle_seed=base_angle_seed,
+                site_description=site.description if site else None,
+                domain_mode=domain_mode,
+                preserve_custom_categories=is_custom_site
             )
             log_step("AI_GENERATED", f"Draft generated: '{draft_data.get('title')}' ({len(draft_data.get('body_html', '').split())} words)")
 
@@ -293,6 +322,11 @@ class PublishingPipeline:
                             f"CRITICAL DEDUPLICATION OVERRIDE (Pass {attempt}): Previous draft had {sim_score*100:.1f}% similarity to post #{matched_id}. "
                             "Use completely different wording, subheadings, and framing: focus on leadership execution, legal governance, and operational talent metrics."
                         )
+                    elif is_tech_biz_site:
+                        pivot_prompt = (
+                            f"CRITICAL DEDUPLICATION OVERRIDE (Pass {attempt}): Previous draft had {sim_score*100:.1f}% similarity to post #{matched_id}. "
+                            "Use completely different wording, subheadings, and framing: focus on system architecture, compliance controls, and executive risk tradeoffs."
+                        )
                     else:
                         pivot_prompt = (
                             f"CRITICAL DEDUPLICATION OVERRIDE (Pass {attempt}): Previous draft had {sim_score*100:.1f}% similarity to post #{matched_id}. "
@@ -305,7 +339,10 @@ class PublishingPipeline:
                         deviation_angle_instruction=pivot_prompt,
                         site_name=site_name,
                         avoid_titles=(past_post_titles + [draft_data.get("title", "")])[-15:],
-                        angle_seed=base_angle_seed + attempt * 3
+                        angle_seed=base_angle_seed + attempt * 3,
+                        site_description=site.description if site else None,
+                        domain_mode=domain_mode,
+                        preserve_custom_categories=is_custom_site
                     )
                     retry_sim = await self.dedup_engine.check_post_generation_similarity(
                         session,
@@ -324,6 +361,7 @@ class PublishingPipeline:
 
             # 8. Yoast SEO Compliance Channel & Self-Healing Auto-Fix
             draft_data["is_hr"] = is_hr_site
+            draft_data["domain_mode"] = domain_mode
             log_step("YOAST_SEO_AUDIT", "Running draft through Yoast SEO 28.4 compliance channel (SEO & Readability)...")
             initial_yoast = self.yoast_optimizer.analyze_full_post(draft_data)
             log_step("YOAST_AUDIT_SCORES", f"Initial Yoast Scores: SEO {initial_yoast['seo_score']}/100, Readability {initial_yoast['readability_score']}/100.")
@@ -420,7 +458,11 @@ class PublishingPipeline:
                     "yoast_readability_score": generated_post.yoast_readability_score,
                     "run_id": run_id
                 }
-                target_wp_client = WordPressClient(base_url=site.wp_url, api_key=site.wp_api_key) if site else self.wp_client
+                target_wp_client = WordPressClient(
+                    base_url=site.wp_url,
+                    api_key=site.wp_api_key,
+                    preserve_custom_categories=is_custom_site
+                ) if site else self.wp_client
                 wp_res = target_wp_client.submit_draft_post(wp_payload)
                 if wp_res.get("success"):
                     generated_post.status = "SENT_TO_WP"
@@ -502,7 +544,11 @@ class PublishingPipeline:
 
         site_id = post.site_id or 1
         site = await session.get(ManagedSite, site_id)
-        target_wp_client = WordPressClient(base_url=site.wp_url, api_key=site.wp_api_key) if site else self.wp_client
+        target_wp_client = WordPressClient(
+            base_url=site.wp_url,
+            api_key=site.wp_api_key,
+            preserve_custom_categories=(site_id not in (1, 2))
+        ) if site else self.wp_client
 
         wp_res = target_wp_client.submit_draft_post(wp_payload)
         if wp_res.get("success"):

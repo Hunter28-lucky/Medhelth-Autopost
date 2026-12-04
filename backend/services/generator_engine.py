@@ -94,26 +94,33 @@ class ContentGenerator:
         deviation_angle_instruction: Optional[str] = None,
         site_name: Optional[str] = None,
         avoid_titles: Optional[List[str]] = None,
-        angle_seed: Optional[int] = None
+        angle_seed: Optional[int] = None,
+        site_description: Optional[str] = None,
+        domain_mode: Optional[str] = None,
+        preserve_custom_categories: bool = False
     ) -> Dict[str, Any]:
         """
         Generates an article draft grounded strictly in the research articles.
         Routes via OpenRouter Free AI (or Claude if configured), with local sandbox fallback.
         """
         from backend.services.free_search_provider import FreeOnlineSearchProvider
-        from backend.services.procedural_writer import HR_ANGLES, MED_ANGLES, build_clean_slug
+        from backend.services.procedural_writer import HR_ANGLES, MED_ANGLES, TECH_BUSINESS_ANGLES, build_clean_slug
 
-        is_hr = (
-            (site_name and ("hr" in site_name.lower() or "thehrreview" in site_name.lower())) or
-            (rules.name and "hr" in (rules.name or "").lower()) or
-            FreeOnlineSearchProvider._is_hr_workforce_query(topic_name)
+        mode = domain_mode or FreeOnlineSearchProvider.detect_domain_mode(
+            topic_name,
+            site_name=site_name,
+            site_description=site_description,
+            rules_name=rules.name if rules else None,
         )
+        is_hr = (mode == "hr")
 
         if not self.openrouter_client.is_configured() and not self.anthropic_client:
             logger.info("Neither OpenRouter nor Anthropic configured. Using varied procedural generator.")
             return self._generate_sandbox_draft(
                 topic_name, research_articles, rules, deviation_angle_instruction,
-                site_name=site_name, avoid_titles=avoid_titles, angle_seed=angle_seed
+                site_name=site_name, avoid_titles=avoid_titles, angle_seed=angle_seed,
+                site_description=site_description, domain_mode=mode,
+                preserve_custom_categories=preserve_custom_categories
             )
 
         # Prepare research grounding summary
@@ -131,7 +138,7 @@ class ContentGenerator:
             )
         grounding_text = "\n---\n".join(research_context)
 
-        if is_hr:
+        if mode == "hr":
             target_pub = site_name or "The HR Review"
             system_prompt = (
                 f"You are an expert HR industry analyst, workplace trends journalist, and human capital SEO specialist writing for {target_pub}. "
@@ -151,6 +158,25 @@ class ContentGenerator:
                 "5. OUTPUT FORMAT: Respond ONLY with a valid JSON object matching the requested schema. No markdown formatting outside the JSON."
             )
             focus_examples = "'Applicant Tracking Systems', 'Employee Retention Strategies', 'AI Workforce Automation', 'Hybrid Workplace Policy', 'Payroll Tax Compliance'"
+        elif mode == "tech_business":
+            target_pub = site_name or "Enterprise Industry Brief"
+            system_prompt = (
+                f"You are an expert technology, governance, risk, and enterprise business journalist writing for {target_pub}. "
+                "Your task is to synthesize verified industry news, regulatory developments, and market research into an engaging, authoritative, and original article draft. "
+                "\n\nCRITICAL CONSTRAINTS & FORMAT RULES:\n"
+                "1. AUTHENTIC INDUSTRY GROUNDING: Never hallucinate or use vague generic boilerplate. "
+                "You MUST state the real development, name the organization, standard, or publication outlet reported in the sources, "
+                "cite concrete metrics, percentages, or policy facts from the sources, and ground the lead sentence in actual facts.\n"
+                "2. ZERO PLAGIARISM: Do not copy phrases or verbatim sentences from sources. Synthesize and write in fresh, original prose.\n"
+                "3. PURE SEMANTIC WORDPRESS HTML (H6 STRONG HEADINGS): Every section header MUST be formatted strictly as: "
+                "<h6><strong>Subheading Title</strong></h6> and body paragraphs as <p>Paragraph text.</p>. "
+                "Do NOT use <h2>, <h3>, <div> tags, inline style attributes, artificial callout boxes, blockquotes, or FAQ accordions inside body_html. "
+                "Keep the HTML completely clean and editorial, perfectly formatted for the WordPress Classic editor (matching 'H6 » STRONG' style).\n"
+                "4. 5-6 SECTION ARCHITECTURE (Target 450-520 words total, matching ~480 words exact WordPress standard):\n"
+                "   - 5 to 6 concise sections with 1 to 3 short paragraphs each (2-3 sentences per paragraph, 30-50 words).\n"
+                "5. OUTPUT FORMAT: Respond ONLY with a valid JSON object matching the requested schema. No markdown formatting outside the JSON."
+            )
+            focus_examples = "'Zero Trust Architecture', 'AI Governance Policy', 'Cloud Cost Optimization', 'Third Party Risk', 'Enterprise Cyber Resilience'"
         else:
             system_prompt = (
                 "You are an expert medical science communicator, clinical journalist, and healthcare SEO specialist. "
@@ -216,7 +242,7 @@ CRITICAL STYLE CLONING INSTRUCTIONS:
 5. PURE HTML: Generate strictly clean <h6><strong> and <p> elements without any styled divs or blockquotes.
 """
 
-        angles = HR_ANGLES if is_hr else MED_ANGLES
+        angles = HR_ANGLES if mode == "hr" else (TECH_BUSINESS_ANGLES if mode == "tech_business" else MED_ANGLES)
         selected_angle = angles[((angle_seed or 0) + (5 if deviation_angle_instruction else 0)) % len(angles)]
         user_prompt += f"\n\nREQUIRED EDITORIAL ANGLE:\nFrame this article through the '{selected_angle}' lens using fresh, non-repetitive phrasing and original subheadings.\n"
 
@@ -272,6 +298,9 @@ CRITICAL: Output ONLY the raw JSON object starting directly with '{'. Do not inc
                     if res.get("focus_keyphrase") and res.get("title"):
                         res["slug"] = build_clean_slug(res["focus_keyphrase"], res.get("slug") or res["title"], topic_name)
                     res["is_hr"] = is_hr
+                    res["domain_mode"] = mode
+                    if preserve_custom_categories:
+                        res["categories"] = [topic_name]
                     return res
             except Exception as e:
                 logger.warning(f"OpenRouter generation failed ({e}). Proceeding to secondary provider or sandbox fallback...")
@@ -305,6 +334,9 @@ CRITICAL: Output ONLY the raw JSON object starting directly with '{'. Do not inc
                     if parsed.get("focus_keyphrase") and parsed.get("title"):
                         parsed["slug"] = build_clean_slug(parsed["focus_keyphrase"], parsed.get("slug") or parsed["title"], topic_name)
                     parsed["is_hr"] = is_hr
+                    parsed["domain_mode"] = mode
+                    if preserve_custom_categories:
+                        parsed["categories"] = [topic_name]
                 return parsed
 
             except Exception as e:
@@ -314,7 +346,9 @@ CRITICAL: Output ONLY the raw JSON object starting directly with '{'. Do not inc
         logger.info(f"Executing varied procedural generator for topic '{topic_name}'...")
         return self._generate_sandbox_draft(
             topic_name, research_articles, rules, deviation_angle_instruction,
-            site_name=site_name, avoid_titles=avoid_titles, angle_seed=angle_seed
+            site_name=site_name, avoid_titles=avoid_titles, angle_seed=angle_seed,
+            site_description=site_description, domain_mode=mode,
+            preserve_custom_categories=preserve_custom_categories
         )
 
     def _generate_sandbox_draft(
@@ -325,7 +359,10 @@ CRITICAL: Output ONLY the raw JSON object starting directly with '{'. Do not inc
         deviation_angle_instruction: Optional[str] = None,
         site_name: Optional[str] = None,
         avoid_titles: Optional[List[str]] = None,
-        angle_seed: Optional[int] = None
+        angle_seed: Optional[int] = None,
+        site_description: Optional[str] = None,
+        domain_mode: Optional[str] = None,
+        preserve_custom_categories: bool = False
     ) -> Dict[str, Any]:
         """
         Delegates fallback synthesis to the combinatorial, source-grounded procedural writer
@@ -334,19 +371,22 @@ CRITICAL: Output ONLY the raw JSON object starting directly with '{'. Do not inc
         from backend.services.free_search_provider import FreeOnlineSearchProvider
         from backend.services.procedural_writer import generate_varied_procedural_draft
 
-        is_hr = (
-            (site_name and ("hr" in site_name.lower() or "thehrreview" in site_name.lower())) or
-            (rules and "hr" in (rules.name or "").lower()) or
-            FreeOnlineSearchProvider._is_hr_workforce_query(topic_name)
+        mode = domain_mode or FreeOnlineSearchProvider.detect_domain_mode(
+            topic_name,
+            site_name=site_name,
+            site_description=site_description,
+            rules_name=rules.name if rules else None,
         )
         draft = generate_varied_procedural_draft(
             topic_name=topic_name,
             research_articles=research_articles,
             rules=rules,
-            is_hr=is_hr,
+            is_hr=(mode == "hr"),
             deviation_angle_instruction=deviation_angle_instruction,
             avoid_titles=avoid_titles,
             angle_seed=angle_seed,
+            domain_mode=mode,
+            preserve_custom_categories=preserve_custom_categories,
         )
         draft["body_html"] = clean_semantic_post_html(draft.get("body_html", ""))
         return draft

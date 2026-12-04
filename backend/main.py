@@ -2,10 +2,10 @@ import os
 import re
 import datetime
 import logging
-from typing import List, Optional
+from typing import List, Optional, Dict, Any
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Depends, HTTPException, Query, BackgroundTasks
+from fastapi import FastAPI, Depends, HTTPException, Query, BackgroundTasks, Body
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select, desc, delete, update, func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -493,6 +493,27 @@ async def delete_managed_site(site_id: int, db: AsyncSession = Depends(get_db)):
     await db.commit()
     return None
 
+@app.post("/api/sites/test-connection", response_model=SiteTestResponse, dependencies=[Depends(require_developer)])
+async def test_new_site_wordpress_connection(payload: SiteTestRequest):
+    """Test WordPress plugin connectivity for a prospective new website before saving."""
+    target_url = (payload.wp_url or "").strip()
+    target_key = (payload.wp_api_key or settings.WORDPRESS_API_KEY).strip()
+    if not target_url:
+        raise HTTPException(status_code=400, detail="WordPress URL is required.")
+    client = WordPressClient(base_url=target_url, api_key=target_key)
+    res = client.check_connection()
+    return SiteTestResponse(
+        connected=res.get("connected", False),
+        status_code=res.get("status_code", 0),
+        message=res.get("message", "Connection test completed."),
+        site_name=res.get("site_name"),
+        site_url=res.get("site_url"),
+        plugin_version=res.get("plugin_version"),
+        wordpress_version=res.get("wordpress_version"),
+        yoast_active=res.get("yoast_active"),
+        categories_count=res.get("categories_count")
+    )
+
 @app.post("/api/sites/{site_id}/test-wordpress", response_model=SiteTestResponse, dependencies=[Depends(require_developer)])
 async def test_site_wordpress_connection(
     site_id: int,
@@ -513,7 +534,11 @@ async def test_site_wordpress_connection(
         status_code=res.get("status_code", 0),
         message=res.get("message", "Connection test completed."),
         site_name=res.get("site_name"),
-        plugin_version=res.get("plugin_version")
+        site_url=res.get("site_url"),
+        plugin_version=res.get("plugin_version"),
+        wordpress_version=res.get("wordpress_version"),
+        yoast_active=res.get("yoast_active"),
+        categories_count=res.get("categories_count")
     )
 
 @app.get("/api/sites/{site_id}/inspect", dependencies=[Depends(require_developer)])
@@ -638,6 +663,20 @@ async def seed_site_topic_presets(
             ("Applicant Tracking Systems", ["applicant tracking systems ATS", "candidate management software", "recruiting ATS automation"], 9),
             ("Workforce Management", ["enterprise workforce management WFM", "workforce optimization software", "labor forecasting demand"], 10),
             ("Compensation Management", ["executive compensation management", "salary benchmarking structures", "employee compensation packages"], 9)
+        ],
+        "cio_enterprise": [
+            ("Cloud Infrastructure & FinOps", ["enterprise cloud optimization", "multi-cloud Kubernetes architecture", "cloud FinOps cost management"], 9),
+            ("Enterprise AI Strategy", ["enterprise generative AI governance", "CIO AI transformation roadmap", "production LLM deployment"], 10),
+            ("Cybersecurity & Resilience", ["enterprise cybersecurity strategy", "ransomware recovery resilience", "CISO threat defense"], 9),
+            ("Data & Analytics Platforms", ["enterprise data mesh architecture", "lakehouse analytics governance", "modern data engineering"], 8),
+            ("IT Modernization & DevOps", ["legacy IT modernization", "platform engineering DevOps", "enterprise software architecture"], 8)
+        ],
+        "grc_compliance": [
+            ("Governance, Risk & Compliance", ["enterprise GRC automation", "corporate risk management framework", "compliance governance strategy"], 10),
+            ("AI & Data Privacy Regulation", ["EU AI Act enterprise compliance", "GDPR CCPA data privacy enforcement", "global data governance policy"], 9),
+            ("Third-Party Vendor Risk", ["third-party cyber risk management", "vendor compliance audit", "supply chain security assessment"], 9),
+            ("Security Audits & SOC 2", ["SOC 2 ISO 27001 automation", "continuous compliance monitoring", "IT audit readiness"], 8),
+            ("Corporate Policy & Ethics", ["corporate ethics compliance program", "whistleblower governance policy", "board risk oversight"], 8)
         ]
     }
 
@@ -1102,17 +1141,22 @@ async def review_draft_action(
 
         from backend.services.free_search_provider import FreeOnlineSearchProvider
         topic_label = topic.name if topic else (post.categories[0] if post.categories else "Industry Innovation")
-        is_hr_site = (
-            ("hr" in site_name.lower() or "thehrreview" in (site.slug if site else "").lower()) or
-            FreeOnlineSearchProvider._is_hr_workforce_query(topic_label)
+        domain_mode = FreeOnlineSearchProvider.detect_domain_mode(
+            topic_label,
+            site_name=site_name,
+            site_description=site.description if site else None,
+            rules_name=rules.name if rules else None,
+            site_id=site_id
         )
+        is_hr_site = (domain_mode == "hr")
+        is_custom_site = site_id not in (1, 2)
 
         # Gather sources
         fake_research = [
             {
                 "title": s.get("title", post.title),
                 "url": s.get("url", "https://example.com"),
-                "source": s.get("domain", "Industry Report" if is_hr_site else "Journal"),
+                "source": s.get("domain", "Industry Report" if domain_mode != "medical" else "Journal"),
                 "source_domain": s.get("domain", "example.com"),
                 "key_claims": post.key_takeaways or []
             }
@@ -1122,7 +1166,7 @@ async def review_draft_action(
             fake_research = [{
                 "title": post.title,
                 "url": "https://example.com",
-                "source": "Industry Report" if is_hr_site else "Clinical Journal",
+                "source": "Industry Report" if domain_mode != "medical" else "Clinical Journal",
                 "source_domain": "example.com",
                 "key_claims": post.key_takeaways or []
             }]
@@ -1138,7 +1182,11 @@ async def review_draft_action(
         default_pivot = (
             "Pivot to a distinctly different HR angle: emphasize leadership execution, budget ROI, legal governance, and workplace culture using completely fresh wording."
             if is_hr_site
-            else "Pivot to a distinctly different subtopic: emphasize cellular mechanisms, diagnostic sensitivity, and patient-centric healthcare access using completely fresh wording."
+            else (
+                "Pivot to a distinctly different executive angle: emphasize system architecture, regulatory compliance, risk governance, and operational ROI using completely fresh wording."
+                if domain_mode == "tech_business"
+                else "Pivot to a distinctly different subtopic: emphasize cellular mechanisms, diagnostic sensitivity, and patient-centric healthcare access using completely fresh wording."
+            )
         )
         pivot_directive = action_in.feedback or default_pivot
 
@@ -1149,9 +1197,13 @@ async def review_draft_action(
             deviation_angle_instruction=pivot_directive,
             site_name=site_name,
             avoid_titles=avoid_titles[-15:],
-            angle_seed=(post.id or 1) + 7
+            angle_seed=(post.id or 1) + 7,
+            site_description=site.description if site else None,
+            domain_mode=domain_mode,
+            preserve_custom_categories=is_custom_site
         )
         new_data["is_hr"] = is_hr_site
+        new_data["domain_mode"] = domain_mode
         repaired = yoast_optimizer.auto_fix_post(new_data)
         new_data.update(repaired)
 
@@ -1507,8 +1559,10 @@ async def test_openrouter_connection():
     return client.check_connection()
 
 @app.post("/api/settings/test-wordpress", dependencies=[Depends(require_developer)])
-async def test_wordpress_connection():
-    client = WordPressClient()
+async def test_wordpress_connection(payload: Optional[Dict[str, Any]] = Body(None)):
+    raw_url = (payload or {}).get("wordpress_url") or (payload or {}).get("wp_url") or settings.WORDPRESS_URL
+    raw_key = (payload or {}).get("wordpress_api_key") or (payload or {}).get("wp_api_key") or settings.WORDPRESS_API_KEY
+    client = WordPressClient(base_url=str(raw_url).strip(), api_key=str(raw_key).strip())
     res = client.check_connection()
     return res
 

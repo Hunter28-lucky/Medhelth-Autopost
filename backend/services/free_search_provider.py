@@ -41,7 +41,8 @@ class FreeOnlineSearchProvider(SearchProvider):
         lookback_days: int = 7,
         max_results: int = 5,
         domain_whitelist: Optional[List[str]] = None,
-        domain_blocklist: Optional[List[str]] = None
+        domain_blocklist: Optional[List[str]] = None,
+        domain_mode: Optional[str] = None
     ) -> List[Dict[str, Any]]:
         return await asyncio.to_thread(
             self._sync_search,
@@ -49,8 +50,68 @@ class FreeOnlineSearchProvider(SearchProvider):
             lookback_days=lookback_days,
             max_results=max_results,
             domain_whitelist=domain_whitelist,
-            domain_blocklist=domain_blocklist
+            domain_blocklist=domain_blocklist,
+            domain_mode=domain_mode
         )
+
+    @staticmethod
+    def _is_medical_query(query: str) -> bool:
+        """Determines if a query belongs to clinical medicine, biotech, pharma, or healthcare."""
+        q_lower = (query or "").lower()
+        tokens = set(re.split(r'\W+', q_lower))
+        medical_terms = {
+            "cancer", "clinical", "patient", "patients", "cardiology", "cardiac",
+            "oncology", "endoscopic", "endoscopy", "surgery", "surgical", "tumor",
+            "biomarker", "biomarkers", "chemotherapy", "pathology", "hospital",
+            "physician", "disease", "cardiovascular", "neurosurgery", "biologics",
+            "mrna", "diabetic", "diabetes", "endocrinology", "nephrology", "genomics",
+            "genomic", "crispr", "fda", "drug", "diagnostics", "diagnostic",
+            "radiomics", "radiology", "imaging", "therapy", "therapeutic", "medical",
+            "medicine", "health", "healthcare", "mental health", "telemedicine",
+            "wearables", "dental", "dermatology", "orthopedic", "vaccine", "pharma",
+            "biotech", "biotechnology", "microbiome", "actigraphy", "psychiatric",
+            "prosthetics", "ergonomics", "infection", "pain", "neoplastic"
+        }
+        for term in medical_terms:
+            if " " in term:
+                if term in q_lower:
+                    return True
+            elif term in tokens:
+                return True
+        return False
+
+    @classmethod
+    def detect_domain_mode(
+        cls,
+        query: str,
+        site_name: Optional[str] = None,
+        site_description: Optional[str] = None,
+        rules_name: Optional[str] = None,
+        site_id: Optional[int] = None
+    ) -> str:
+        """
+        Classify target domain as 'hr', 'medical', or 'tech_business'.
+        Ensures newly added CIO/GRC/Tech/Finance/Custom sites never get medical PubMed routing.
+        """
+        site_ctx = f"{site_name or ''} {site_description or ''} {rules_name or ''}".lower()
+        # Explicit site-level context first
+        if any(k in site_ctx for k in ("thehrreview", "human resources", "workforce", "hr review", "hr tech", "people operations")) or re.search(r'\bhr\b', site_ctx):
+            if not cls._is_medical_query(query):
+                return "hr"
+        if any(k in site_ctx for k in ("medhealth", "medline", "clinical", "medical", "pharma", "healthcare", "biotech")):
+            if not cls._is_hr_workforce_query(query):
+                return "medical"
+        if site_id == 1:
+            return "medical"
+        if site_id == 2:
+            return "hr"
+
+        # Query-level fallback
+        if cls._is_hr_workforce_query(query):
+            return "hr"
+        if cls._is_medical_query(query):
+            return "medical"
+        return "tech_business"
 
     @staticmethod
     def _is_hr_workforce_query(query: str) -> bool:
@@ -102,12 +163,14 @@ class FreeOnlineSearchProvider(SearchProvider):
         lookback_days: int = 7,
         max_results: int = 5,
         domain_whitelist: Optional[List[str]] = None,
-        domain_blocklist: Optional[List[str]] = None
+        domain_blocklist: Optional[List[str]] = None,
+        domain_mode: Optional[str] = None
     ) -> List[Dict[str, Any]]:
         """
         Executes multi-source domain-aware live search across queries:
-        - For HR/Workforce queries: Targeted HR news (SHRM, HR Dive, WorkLife, Forbes HR, DDG News).
-        - For Medical/Clinical queries: NCBI PubMed E-Utilities, Medical Journal Feeds (Nature, PLOS, BMC), Europe PMC, DDG Clinical.
+        - 'hr': Targeted HR news (Bing News, HR Dive, WorkLife, Personnel Today, DDG HR).
+        - 'medical': NCBI PubMed, Medical Journal Feeds, Europe PMC, Bing Medical, DDG Clinical.
+        - 'tech_business': Bing News, Tech/GRC/Enterprise Feeds, clean DDG News.
         """
         results: List[Dict[str, Any]] = []
         seen_urls = set()
@@ -116,9 +179,9 @@ class FreeOnlineSearchProvider(SearchProvider):
             if len(results) >= max_results * 2:
                 break
 
-            is_hr = self._is_hr_workforce_query(q)
+            mode = domain_mode or self.detect_domain_mode(q)
 
-            if is_hr:
+            if mode == "hr":
                 # 1. Real-time Bing News RSS (Global news web)
                 bing_hr = self._search_bing_news(q, max_per_query=max_results)
                 for r in bing_hr:
@@ -138,6 +201,29 @@ class FreeOnlineSearchProvider(SearchProvider):
                 if len(results) < max_results:
                     targeted_hr = self._search_duckduckgo_targeted_hr(q, max_per_query=max_results)
                     for r in targeted_hr:
+                        if r["url"] not in seen_urls:
+                            seen_urls.add(r["url"])
+                            results.append(r)
+            elif mode == "tech_business":
+                # 1. Real-time Bing News RSS
+                bing_tech = self._search_bing_news(q, max_per_query=max_results)
+                for r in bing_tech:
+                    if r["url"] not in seen_urls:
+                        seen_urls.add(r["url"])
+                        results.append(r)
+
+                # 2. Top Enterprise Tech, GRC, Security & Business Feeds
+                if len(results) < max_results:
+                    feeds_tech = self._search_top_tech_feeds(q, max_per_query=max_results)
+                    for r in feeds_tech:
+                        if r["url"] not in seen_urls:
+                            seen_urls.add(r["url"])
+                            results.append(r)
+
+                # 3. Clean DuckDuckGo News Search (no clinical suffix)
+                if len(results) < max_results:
+                    ddg_tech = self._search_duckduckgo_news(q, max_per_query=max_results, is_hr=False, raw_query=True)
+                    for r in ddg_tech:
                         if r["url"] not in seen_urls:
                             seen_urls.add(r["url"])
                             results.append(r)
@@ -502,6 +588,56 @@ class FreeOnlineSearchProvider(SearchProvider):
                                 break
             except Exception as e:
                 logger.debug(f"HR feed {source_name} check failed: {e}")
+                continue
+        return items
+
+    def _search_top_tech_feeds(self, query: str, max_per_query: int = 4) -> List[Dict[str, Any]]:
+        """
+        Monitors authoritative enterprise tech, cybersecurity, GRC, and business RSS feeds.
+        """
+        feeds = [
+            ("CIO Dive", "https://www.ciodive.com/feeds/news/"),
+            ("Cybersecurity Dive", "https://www.cybersecuritydive.com/feeds/news/"),
+            ("Dark Reading", "https://www.darkreading.com/rss.xml"),
+            ("BleepingComputer", "https://www.bleepingcomputer.com/feed/"),
+            ("TechCrunch", "https://techcrunch.com/feed/"),
+            ("Ars Technica", "https://feeds.arstechnica.com/arstechnica/technology-lab"),
+        ]
+        items: List[Dict[str, Any]] = []
+        seen = set()
+        query_tokens = [t.lower() for t in re.split(r'\W+', query) if len(t) > 2]
+
+        for source_name, feed_url in feeds:
+            if len(items) >= max_per_query:
+                break
+            try:
+                req = urllib.request.Request(feed_url, headers=self.headers)
+                with urllib.request.urlopen(req, timeout=4) as resp:
+                    root = ET.fromstring(resp.read())
+                    for item in root.findall(".//item"):
+                        title = item.find("title").text.strip() if item.find("title") is not None and item.find("title").text else ""
+                        link = item.find("link").text.strip() if item.find("link") is not None and item.find("link").text else ""
+                        desc = item.find("description").text.strip() if item.find("description") is not None and item.find("description").text else ""
+
+                        if not link or link in seen or not title:
+                            continue
+
+                        text_to_check = (title + " " + desc).lower()
+                        if any(token in text_to_check for token in query_tokens):
+                            seen.add(link)
+                            clean_desc = re.sub(r'<[^>]+>', '', desc).strip()
+                            items.append({
+                                "title": title,
+                                "url": link,
+                                "source": source_name,
+                                "source_domain": urllib.parse.urlparse(link).netloc,
+                                "snippet": clean_desc[:1000] if clean_desc else f"Industry analysis from {source_name}.",
+                                "publish_date": datetime.datetime.utcnow().isoformat()
+                            })
+                            if len(items) >= max_per_query:
+                                break
+            except Exception as e:
+                logger.debug(f"Tech feed {source_name} check failed: {e}")
                 continue
         return items
 

@@ -76,12 +76,16 @@ CATEGORY_SYNONYMS = {
     "biotech": "Biotechnology",
 }
 
-def normalize_categories_for_wp(categories: Union[List[str], str, None]) -> List[str]:
+def normalize_categories_for_wp(
+    categories: Union[List[str], str, None],
+    preserve_custom: bool = False
+) -> List[str]:
     """
     Normalizes candidate topic names / category strings to match the exact
     taxonomical categories verified in WordPress. Completely prevents 500 errors
     caused by unmapped categories in the WordPress database.
-    Supports both MedHealth Times and The HR Review category taxonomies.
+    When preserve_custom=True (for newly connected custom sites), keeps exact
+    site category names intact instead of substring-mapping onto MedHealth Times.
     """
     if not categories:
         return ["News"]
@@ -97,6 +101,9 @@ def normalize_categories_for_wp(categories: Union[List[str], str, None]) -> List
         if not raw or not isinstance(raw, str):
             continue
         cleaned = html.unescape(raw).strip()
+        if preserve_custom:
+            result.append(cleaned)
+            continue
         low = cleaned.lower()
         if low in CATEGORY_SYNONYMS:
             result.append(CATEGORY_SYNONYMS[low])
@@ -129,7 +136,12 @@ def normalize_categories_for_wp(categories: Union[List[str], str, None]) -> List
 
 
 class WordPressClient:
-    def __init__(self, base_url: Optional[str] = None, api_key: Optional[str] = None):
+    def __init__(
+        self,
+        base_url: Optional[str] = None,
+        api_key: Optional[str] = None,
+        preserve_custom_categories: bool = False
+    ):
         raw_url = (base_url or settings.WORDPRESS_URL).strip()
         # Clean URL if user pasted full REST endpoint or trailing slashes
         clean_url = re.sub(r'/(wp-json|index\.php).*$', '', raw_url)
@@ -137,6 +149,7 @@ class WordPressClient:
         self.base_url = clean_url
         self.api_key = (api_key or settings.WORDPRESS_API_KEY).strip()
         self.timeout = settings.WORDPRESS_TIMEOUT
+        self.preserve_custom_categories = preserve_custom_categories
         proxy = os.getenv("WORDPRESS_PROXY_URL") or getattr(settings, "WORDPRESS_PROXY_URL", "")
         self.proxies = {"http": proxy.strip(), "https": proxy.strip()} if (proxy and proxy.strip()) else None
 
@@ -351,6 +364,7 @@ class WordPressClient:
     def submit_draft_post(self, post_payload: Dict[str, Any], max_retries: int = 3) -> Dict[str, Any]:
         """
         Send a post draft to WordPress with retry logic and endpoint fallback.
+        Preserves POST method & headers across 301/302/307/308 redirects (e.g. http -> https).
         """
         # System-Grade Safety Guarantee:
         # Explicitly strip any 'id' or 'post_id' from payload to guarantee strictly
@@ -364,8 +378,11 @@ class WordPressClient:
         elif not safe_payload.get("body_html") and safe_payload.get("content"):
             safe_payload["body_html"] = safe_payload["content"]
 
-        # Normalize categories to guaranteed WordPress taxonomy to prevent 500 fatal errors
-        safe_payload["categories"] = normalize_categories_for_wp(safe_payload.get("categories"))
+        # Normalize categories cleanly
+        safe_payload["categories"] = normalize_categories_for_wp(
+            safe_payload.get("categories"),
+            preserve_custom=getattr(self, "preserve_custom_categories", False)
+        )
 
         # Clean tags to list of strings
         if "tags" in safe_payload:
@@ -387,14 +404,30 @@ class WordPressClient:
         for endpoint in endpoints:
             for attempt in range(1, max_retries + 1):
                 try:
-                    post_kwargs = {
-                        "json": safe_payload,
-                        "headers": headers,
-                        "timeout": self.timeout
-                    }
-                    if self.proxies:
-                        post_kwargs["proxies"] = self.proxies
-                    resp = requests.post(endpoint, **post_kwargs)
+                    import inspect
+                    post_sig = inspect.signature(requests.post)
+                    supports_redirects_arg = (
+                        "allow_redirects" in post_sig.parameters or
+                        any(p.kind == inspect.Parameter.VAR_KEYWORD for p in post_sig.parameters.values())
+                    )
+                    target_url = endpoint
+                    resp = None
+                    for _hop in range(4):
+                        post_kwargs = {
+                            "json": safe_payload,
+                            "headers": headers,
+                            "timeout": self.timeout
+                        }
+                        if supports_redirects_arg:
+                            post_kwargs["allow_redirects"] = False
+                        if self.proxies:
+                            post_kwargs["proxies"] = self.proxies
+                        resp = requests.post(target_url, **post_kwargs)
+                        if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get("Location"):
+                            from urllib.parse import urljoin
+                            target_url = urljoin(target_url, resp.headers["Location"])
+                            continue
+                        break
 
                     # Check for Maintenance mode intercept
                     content_type = resp.headers.get("content-type", "")

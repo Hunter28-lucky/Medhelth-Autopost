@@ -449,11 +449,16 @@ class YoastSeoOptimizer:
         focus_keyphrase = post_data.get("focus_keyphrase") or self.derive_focus_keyphrase(title, post_data.get("tags", []))
         sources = post_data.get("sources_used", [])
 
-        is_hr = bool(post_data.get("is_hr"))
-        if not is_hr:
-            from backend.services.free_search_provider import FreeOnlineSearchProvider
-            check_text = " ".join([title] + list(post_data.get("categories") or []) + list(post_data.get("tags") or []))
-            is_hr = FreeOnlineSearchProvider._is_hr_workforce_query(check_text)
+        domain_mode = post_data.get("domain_mode")
+        if not domain_mode:
+            if post_data.get("is_hr"):
+                domain_mode = "hr"
+            else:
+                from backend.services.free_search_provider import FreeOnlineSearchProvider
+                check_text = " ".join([title] + list(post_data.get("categories") or []) + list(post_data.get("tags") or []))
+                domain_mode = FreeOnlineSearchProvider.detect_domain_mode(check_text)
+        is_hr = (domain_mode == "hr")
+        is_tech_biz = (domain_mode == "tech_business")
 
         soup = BeautifulSoup(body_html, "html.parser")
 
@@ -464,6 +469,8 @@ class YoastSeoOptimizer:
             if focus_keyphrase.lower() not in first_text.lower():
                 if is_hr:
                     first_p.string = f"Recent workforce developments around {focus_keyphrase.lower()} highlight evolving employer priorities. " + first_text
+                elif is_tech_biz:
+                    first_p.string = f"Recent industry developments around {focus_keyphrase.lower()} highlight shifting enterprise priorities. " + first_text
                 else:
                     first_p.string = f"Recent clinical investigations into {focus_keyphrase.lower()} highlight critical healthcare advancements. " + first_text
 
@@ -572,7 +579,7 @@ class YoastSeoOptimizer:
         if len(fixed_meta_title) > 60:
             fixed_meta_title = fixed_meta_title[:57].rstrip() + "..."
         elif len(fixed_meta_title) < 40:
-            suffix = " | Workforce Brief" if is_hr else " | Clinical Analysis"
+            suffix = " | Workforce Brief" if is_hr else (" | Executive Brief" if is_tech_biz else " | Clinical Analysis")
             fixed_meta_title = f"{fixed_meta_title}{suffix}"[:60]
 
         # 7. Fix Slug (Ensure keyphrase is present WITHOUT duplicating repeated words)
@@ -595,6 +602,8 @@ class YoastSeoOptimizer:
         if not meta_description or focus_keyphrase.lower() not in meta_description.lower():
             if is_hr:
                 fixed_meta_desc = f"Explore strategic workforce insights on {focus_keyphrase.lower()}, covering organizational impact, compliance, and practical team benchmarks."
+            elif is_tech_biz:
+                fixed_meta_desc = f"Explore executive insights on {focus_keyphrase.lower()}, covering architecture, risk governance, and measurable enterprise outcomes."
             else:
                 fixed_meta_desc = f"Comprehensive clinical research review on {focus_keyphrase.lower()}. Explore multi-center trial outcomes, efficacy, and expert medical implications."
         else:
@@ -603,7 +612,11 @@ class YoastSeoOptimizer:
         if len(fixed_meta_desc) > 155:
             fixed_meta_desc = fixed_meta_desc[:152].rstrip() + "..."
         elif len(fixed_meta_desc) < 125:
-            pad = " Learn key policy, retention, and operational takeaways." if is_hr else " Learn about key trial data, clinical outcomes, and healthcare regulatory milestones."
+            pad = (
+                " Learn key policy, retention, and operational takeaways."
+                if is_hr
+                else (" Learn key governance, resilience, and business takeaways." if is_tech_biz else " Learn about key trial data, clinical outcomes, and healthcare regulatory milestones.")
+            )
             fixed_meta_desc = fixed_meta_desc.rstrip('.') + pad
             if len(fixed_meta_desc) > 155:
                 fixed_meta_desc = fixed_meta_desc[:152].rstrip() + "..."

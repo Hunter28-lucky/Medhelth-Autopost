@@ -177,3 +177,108 @@ def test_research_engine_extracts_hr_claims():
     claims = engine.extract_key_claims(hr_text)
     assert len(claims) >= 1
     assert any("68%" in c or "1,450 employers" in c for c in claims)
+
+
+@pytest.mark.asyncio
+async def test_custom_tech_and_grc_sites_seamless_routing(monkeypatch):
+    """Verify newly connected non-medical/non-HR sites (CIO Tech, GRC Tech) route cleanly without medical boilerplate."""
+    from backend.services.free_search_provider import FreeOnlineSearchProvider
+    from backend.services.wp_client import normalize_categories_for_wp, WordPressClient
+
+    assert FreeOnlineSearchProvider.detect_domain_mode("Cloud FinOps", site_name="CIO Tech Insight") == "tech_business"
+    assert FreeOnlineSearchProvider.detect_domain_mode("Third-Party Risk", site_name="GRC Tech") == "tech_business"
+    assert FreeOnlineSearchProvider.detect_domain_mode("AI in Diagnostics", site_name="MedHealth Times", site_id=1) == "medical"
+    assert FreeOnlineSearchProvider.detect_domain_mode("Payroll Tax", site_name="The HR Review", site_id=2) == "hr"
+
+    # Custom sites keep exact WordPress category names (no MedHealth substring overwrite)
+    assert normalize_categories_for_wp(["Tech News", "Security Insight"], preserve_custom=True) == ["Tech News", "Security Insight"]
+
+    gen = ContentGenerator(openrouter_api_key="", anthropic_api_key="")
+    rule = ContentRule(site_id=3, name="CIO Rules", disclaimer_text="Enterprise Tech Disclaimer")
+    articles = [{
+        "title": "Zero-Trust Cloud Controls Cut Breach Dwell Time by 44%",
+        "url": "https://ciodive.com/news/zero-trust-cloud-controls",
+        "source": "CIO Dive",
+        "source_domain": "ciodive.com",
+        "key_claims": ["Enterprise audit of 450 cloud environments showed 44% faster containment."],
+    }]
+    draft = await gen.generate_draft(
+        topic_name="Cybersecurity & Resilience",
+        research_articles=articles,
+        rules=rule,
+        site_name="CIO Tech Insight",
+        site_description="Enterprise CIO Technology & Security",
+        preserve_custom_categories=True,
+    )
+    fixed = yoast_optimizer.auto_fix_post(draft)
+    assert fixed["domain_mode"] == "tech_business"
+    assert fixed["categories"] == ["Cybersecurity & Resilience"]
+    assert fixed["yoast_seo_score"] >= 80
+    assert fixed["yoast_readability_score"] >= 80
+    assert "clinical trial" not in fixed["body_html"].lower()
+    assert "patient" not in fixed["body_html"].lower()
+
+    # Verify submit_draft_post preserves POST across 301 redirect
+    import requests
+    calls = []
+    def mock_post(url, json=None, headers=None, timeout=None, allow_redirects=True):
+        calls.append((url, allow_redirects, json))
+        class Resp:
+            def __init__(self, code, locs=None, body=None):
+                self.status_code = code
+                self.headers = {"content-type": "application/json", **({"Location": locs} if locs else {})}
+                self._body = body or {}
+                self.text = ""
+            def json(self):
+                return self._body
+        if url.startswith("http://"):
+            return Resp(301, locs="https://ciotech.example.com/wp-json/pulse-sync/v1/post")
+        return Resp(201, body={"success": True, "data": {"post_id": 77, "edit_url": "https://ciotech.example.com/wp-admin/post.php?post=77&action=edit", "title": json["title"]}})
+
+    monkeypatch.setattr(requests, "post", mock_post)
+    client = WordPressClient(base_url="http://ciotech.example.com", api_key="k60pRp6jNGAf9CdjexXHfsofXGqzlyoq", preserve_custom_categories=True)
+    res = client.submit_draft_post({"title": "Zero Trust", "body_html": "<p>Body</p>", "categories": ["Security Insight"]})
+    assert res["success"] is True
+    assert res["wp_post_id"] == 77
+    assert calls[0][0].startswith("http://")
+    assert calls[1][0].startswith("https://")
+    assert calls[1][2]["categories"] == ["Security Insight"]
+
+
+@pytest.mark.asyncio
+async def test_sites_test_connection_endpoint(monkeypatch):
+    """Verify /api/sites/test-connection and /api/settings/test-wordpress test caller-supplied URL and key."""
+    from httpx import AsyncClient, ASGITransport
+    from backend.main import app
+    from backend.services.auth_service import create_developer_token
+    from backend.services.wp_client import WordPressClient
+
+    checked = []
+    def fake_check(self):
+        checked.append((self.base_url, self.api_key))
+        return {
+            "connected": True,
+            "status_code": 200,
+            "message": "Connection and API key verified successfully.",
+            "site_name": "CIO Tech Insight",
+            "site_url": self.base_url,
+            "plugin_version": "2.9.0",
+            "wordpress_version": "6.7.1",
+            "yoast_active": True,
+            "categories_count": 14,
+        }
+
+    monkeypatch.setattr(WordPressClient, "check_connection", fake_check)
+    headers = {"Authorization": f"Bearer {create_developer_token()}"}
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        r1 = await ac.post("/api/sites/test-connection", json={"wp_url": "https://ciotechinsight.com", "wp_api_key": "abc123"}, headers=headers)
+        assert r1.status_code == 200
+        d1 = r1.json()
+        assert d1["connected"] is True
+        assert d1["site_name"] == "CIO Tech Insight"
+        assert d1["categories_count"] == 14
+
+        r2 = await ac.post("/api/settings/test-wordpress", json={"wordpress_url": "https://grctech.example.com", "wordpress_api_key": "xyz999"}, headers=headers)
+        assert r2.status_code == 200
+        assert ("https://grctech.example.com", "xyz999") in checked

@@ -168,7 +168,8 @@ class ResearchEngine:
         domain_blocklist: Optional[List[str]] = None,
         max_articles: int = 4,
         excluded_url_hashes: Optional[Set[str]] = None,
-        excluded_titles: Optional[List[str]] = None
+        excluded_titles: Optional[List[str]] = None,
+        domain_mode: Optional[str] = None
     ) -> List[Dict[str, Any]]:
         """
         Coordinates full research workflow:
@@ -177,6 +178,7 @@ class ResearchEngine:
         3. Respects robots.txt
         4. Extracts genuine text & factual claims
         """
+        import inspect
         base_queries = list(keywords) if keywords else [topic_name]
         if len(base_queries) > 1 and excluded_titles:
             shift = len(excluded_titles) % len(base_queries)
@@ -184,13 +186,18 @@ class ResearchEngine:
         else:
             queries = base_queries
 
-        raw_results = await self.search_provider.search(
-            queries=queries,
-            lookback_days=lookback_days,
-            max_results=max_articles * 3,
-            domain_whitelist=domain_whitelist,
-            domain_blocklist=domain_blocklist
-        )
+        search_kwargs: Dict[str, Any] = {
+            "queries": queries,
+            "lookback_days": lookback_days,
+            "max_results": max_articles * 3,
+            "domain_whitelist": domain_whitelist,
+            "domain_blocklist": domain_blocklist,
+        }
+        sig = inspect.signature(self.search_provider.search)
+        if "domain_mode" in sig.parameters and domain_mode is not None:
+            search_kwargs["domain_mode"] = domain_mode
+
+        raw_results = await self.search_provider.search(**search_kwargs)
 
         articles = []
         seen_titles = list(excluded_titles or [])

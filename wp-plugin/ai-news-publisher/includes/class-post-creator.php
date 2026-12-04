@@ -291,7 +291,7 @@ class AI_News_Publisher_Post_Creator {
         $disclaimer = get_post_meta($post->ID, '_ai_publisher_disclaimer', true);
 
         echo '<div style="font-size: 13px; line-height: 1.6;">';
-        echo '<p style="margin-top:0; color: #1e293b;"><strong>Editorial Note:</strong> Synchronized via Pulse Content Sync (developed by Krish Goswami). Please review clinical citations and source references prior to publication.</p>';
+        echo '<p style="margin-top:0; color: #1e293b;"><strong>Editorial Note:</strong> Synchronized via Pulse Content Sync (developed by Krish Goswami). Please review editorial citations and source references prior to publication.</p>';
 
         if ($run_id || $gen_at) {
             echo '<p style="color: #64748b; font-size: 12px; margin-bottom: 12px;">';

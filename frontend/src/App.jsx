@@ -15,6 +15,40 @@ import RunControlsAndLogs from './components/RunControlsAndLogs';
 import SystemSettings from './components/SystemSettings';
 import CostBreakdownModal from './components/CostBreakdownModal';
 
+class TabErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { hasError: true, error };
+  }
+  componentDidUpdate(prevProps) {
+    if (prevProps.tabKey !== this.props.tabKey && this.state.hasError) {
+      this.setState({ hasError: false, error: null });
+    }
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="glass-card" style={{ padding: '24px', border: '1px solid rgba(244, 63, 94, 0.4)' }}>
+          <h3 style={{ color: '#fda4af', margin: '0 0 8px 0' }}>View Encountered a Rendering Error</h3>
+          <p style={{ color: '#cbd5e1', fontSize: '0.86rem', margin: '0 0 12px 0' }}>
+            {this.state.error?.message || 'Unexpected UI error.'}
+          </p>
+          <button
+            className="btn btn-secondary"
+            onClick={() => this.setState({ hasError: false, error: null })}
+          >
+            Retry View
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState('topics');
   
@@ -283,7 +317,8 @@ export default function App() {
     : drafts;
 
   const pendingDraftsCount = displayDrafts.filter(d => d.status === 'PENDING_REVIEW').length;
-  const currentSite = sites.find(s => s.id === selectedSiteId) || sites[0] || { name: 'MedHealth Times', id: 1, wp_url: 'https://medhealthtimes.com' };
+  const currentSite = selectedSiteId ? (sites.find(s => s.id === selectedSiteId) || null) : null;
+  const isWpConfigured = currentSite ? Boolean(currentSite.wp_api_key_configured) : Boolean(settings?.wordpress_api_key_configured);
 
   // Token Economics global calculations & modal state
   const costCurrency = settings?.cost_currency || 'USD';
@@ -473,7 +508,7 @@ export default function App() {
               >
                 <Globe size={14} color="#00f0ff" style={{ flexShrink: 0 }} />
                 <span style={{ fontWeight: '600', maxWidth: '140px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {selectedSiteId ? currentSite.name : 'All Websites'}
+                  {currentSite ? currentSite.name : 'All Websites'}
                 </span>
                 <ChevronDown size={14} color="var(--text-muted)" style={{ flexShrink: 0 }} />
               </button>
@@ -654,13 +689,13 @@ export default function App() {
             <span 
               className="app-wp-status" 
               style={{ 
-                background: settings?.wordpress_api_key_configured ? 'rgba(16, 185, 129, 0.12)' : 'rgba(245, 158, 11, 0.12)',
-                color: settings?.wordpress_api_key_configured ? '#34d399' : '#fbbf24',
-                border: settings?.wordpress_api_key_configured ? '1px solid rgba(16, 185, 129, 0.3)' : '1px solid rgba(245, 158, 11, 0.3)'
+                background: isWpConfigured ? 'rgba(16, 185, 129, 0.12)' : 'rgba(245, 158, 11, 0.12)',
+                color: isWpConfigured ? '#34d399' : '#fbbf24',
+                border: isWpConfigured ? '1px solid rgba(16, 185, 129, 0.3)' : '1px solid rgba(245, 158, 11, 0.3)'
               }}
-              title={settings?.wordpress_api_key_configured ? 'WordPress credentials configured' : 'WordPress API key not set yet'}
+              title={isWpConfigured ? 'WordPress credentials configured' : 'WordPress API key not set yet'}
             >
-              <Globe size={12} style={{ flexShrink: 0 }} /> {settings?.wordpress_api_key_configured ? 'WP Connected' : 'WP Setup Needed'}
+              <Globe size={12} style={{ flexShrink: 0 }} /> {isWpConfigured ? 'WP Connected' : 'WP Setup Needed'}
             </span>
 
             {/* Developer Status Badge */}
@@ -923,6 +958,7 @@ export default function App() {
           </div>
         </div>
 
+        <TabErrorBoundary tabKey={`${activeTab}-${selectedSiteId || 'all'}`}>
         {activeTab === 'sites' && (
           <SiteManager 
             sites={sites} 
@@ -995,6 +1031,7 @@ export default function App() {
             onRefresh={fetchAllData}
           />
         )}
+        </TabErrorBoundary>
       </main>
 
       {/* Real-Time Token Economics & Full Pipeline Pricing Modal */}

@@ -57,7 +57,11 @@ class SiteTestResponse(BaseModel):
     status_code: int
     message: str
     site_name: Optional[str] = None
+    site_url: Optional[str] = None
     plugin_version: Optional[str] = None
+    wordpress_version: Optional[str] = None
+    yoast_active: Optional[bool] = None
+    categories_count: Optional[int] = None
 
 # --- Topic Schemas ---
 class TopicBase(BaseModel):
