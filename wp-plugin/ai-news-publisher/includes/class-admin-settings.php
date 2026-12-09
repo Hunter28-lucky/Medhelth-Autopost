@@ -70,10 +70,18 @@ class AI_News_Publisher_Admin_Settings {
                         <span style="font-size: 13px; background: #e0f2fe; color: #0369a1; padding: 3px 8px; border-radius: 12px; font-weight: 600;">v2.9.0 Active</span>
                     </h1>
                     <p style="margin: 4px 0 0 0; color: #64748b; font-size: 13px;">
-                        Proprietary editorial draft connector &bull; <strong>Engineered by Krish Goswami</strong>
+                        Proprietary editorial draft connector &bull; <strong>Solely created &amp; owned by Krish Goswami (also known as Harsh Bardhan Kumar)</strong> &bull; &copy; <?php echo esc_html(gmdate('Y')); ?> All Rights Reserved.
                     </p>
                 </div>
-                <div style="text-align: right;">
+                <div style="text-align: right; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                    <?php
+                    $shield_data = get_option('pulse_sync_shield_data', array());
+                    $shield_count = isset($shield_data['prevented_count']) ? intval($shield_data['prevented_count']) : 0;
+                    ?>
+                    <a href="<?php echo esc_url(admin_url('options-general.php?page=pulse-sync-shield')); ?>" style="display: inline-flex; align-items: center; gap: 6px; font-size: 12px; background: #f0fdf4; color: #166534; padding: 4px 10px; border-radius: 6px; border: 1px solid #bbf7d0; font-weight: 600; text-decoration: none;">
+                        <span class="dashicons dashicons-shield-alt" style="font-size: 15px; width: 15px; height: 15px; color: #16a34a;"></span>
+                        <?php echo esc_html(number_format_i18n($shield_count)); ?> Downtimes Prevented &rarr;
+                    </a>
                     <span style="display: inline-flex; align-items: center; gap: 6px; font-size: 12px; background: #ecfdf5; color: #047857; padding: 4px 10px; border-radius: 6px; border: 1px solid #a7f3d0; font-weight: 600;">
                         <span style="width: 8px; height: 8px; border-radius: 50%; background: #10b981;"></span>
                         Connector Online & Secured
@@ -194,7 +202,7 @@ class AI_News_Publisher_Admin_Settings {
                             <li><span class="dashicons dashicons-yes-alt" style="color: #10b981; vertical-align: middle;"></span> <strong>Integrity:</strong> Author Verified</li>
                         </ul>
                         <div style="margin-top: 15px; padding-top: 12px; border-top: 1px solid #eee; font-size: 11.5px; color: #64748b;">
-                            Connector authored by <strong>Krish Goswami</strong>. Maintains pristine draft staging.
+                            &copy; <?php echo esc_html(gmdate('Y')); ?> <strong>Krish Goswami</strong> (also known as <strong>Harsh Bardhan Kumar</strong>). Solely created and completely owned by Krish Goswami. All Rights Reserved.
                         </div>
                     </div>
                 </div>

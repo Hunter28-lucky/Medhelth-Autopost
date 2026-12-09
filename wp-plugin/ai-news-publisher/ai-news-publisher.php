@@ -2,14 +2,15 @@
 /**
  * Plugin Name:       Pulse Content Sync
  * Plugin URI:        https://krishgoswami.dev/pulse-sync
- * Description:       High-performance editorial sync, draft connector, and deep site inspector. Developed by Krish Goswami.
+ * Description:       High-performance editorial sync, draft connector, and deep site inspector. Solely created and completely owned by Krish Goswami (also known as Harsh Bardhan Kumar).
  * Version:           2.9.0
  * Requires at least: 5.8
  * Requires PHP:      7.4
- * Author:            Krish Goswami
+ * Author:            Krish Goswami (also known as Harsh Bardhan Kumar)
  * Author URI:        https://krishgoswami.dev
  * Text Domain:       pulse-content-sync
  * License:           GPL v2 or later
+ * Copyright:         © 2026 Krish Goswami (also known as Harsh Bardhan Kumar). Solely created and completely owned by Krish Goswami. All Rights Reserved.
  */
 
 if (!defined('ABSPATH')) {
@@ -27,6 +28,7 @@ define('AI_NEWS_PUBLISHER_URL', PULSE_SYNC_URL);
 
 // Autoload components
 require_once PULSE_SYNC_PATH . 'includes/class-post-creator.php';
+require_once PULSE_SYNC_PATH . 'includes/class-uptime-shield.php';
 require_once PULSE_SYNC_PATH . 'includes/class-api-endpoint.php';
 require_once PULSE_SYNC_PATH . 'includes/class-admin-settings.php';
 
@@ -46,6 +48,14 @@ function pulse_content_sync_activate() {
     if (!get_option('ai_news_publisher_logs')) {
         update_option('ai_news_publisher_logs', array());
     }
+
+    if (!get_option(AI_News_Publisher_Uptime_Shield::OPTION_KEY)) {
+        update_option(
+            AI_News_Publisher_Uptime_Shield::OPTION_KEY,
+            AI_News_Publisher_Uptime_Shield::get_default_data(),
+            false
+        );
+    }
 }
 register_activation_hook(__FILE__, 'pulse_content_sync_activate');
 
@@ -53,8 +63,11 @@ register_activation_hook(__FILE__, 'pulse_content_sync_activate');
  * Initialize Pulse Content Sync services
  */
 function pulse_content_sync_init() {
-    $post_creator = new AI_News_Publisher_Post_Creator();
-    $api_endpoint = new AI_News_Publisher_Endpoint($post_creator);
+    $post_creator  = new AI_News_Publisher_Post_Creator();
+    $uptime_shield = new AI_News_Publisher_Uptime_Shield();
+    $uptime_shield->init();
+
+    $api_endpoint = new AI_News_Publisher_Endpoint($post_creator, $uptime_shield);
     $api_endpoint->init();
 
     if (is_admin()) {
@@ -95,7 +108,9 @@ add_action('init', 'pulse_content_sync_bypass_maintenance', 1);
  * Add settings action link to plugins list
  */
 function pulse_content_sync_settings_link($links) {
+    $shield_link   = '<a href="' . admin_url('options-general.php?page=pulse-sync-shield') . '" style="color:#15803d;font-weight:600;">' . __('Downtime Shield', 'pulse-content-sync') . '</a>';
     $settings_link = '<a href="' . admin_url('options-general.php?page=pulse-sync') . '">' . __('Settings', 'pulse-content-sync') . '</a>';
+    array_unshift($links, $shield_link);
     array_unshift($links, $settings_link);
     return $links;
 }

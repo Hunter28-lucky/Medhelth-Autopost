@@ -16,9 +16,11 @@ class AI_News_Publisher_Endpoint {
     private $namespace = 'pulse-sync/v1';
     private $legacy_namespace = 'ai-news-publisher/v1';
     private $post_creator;
+    private $uptime_shield;
 
-    public function __construct(AI_News_Publisher_Post_Creator $post_creator) {
-        $this->post_creator = $post_creator;
+    public function __construct(AI_News_Publisher_Post_Creator $post_creator, ?AI_News_Publisher_Uptime_Shield $uptime_shield = null) {
+        $this->post_creator  = $post_creator;
+        $this->uptime_shield = $uptime_shield ? $uptime_shield : new AI_News_Publisher_Uptime_Shield();
     }
 
     public function init() {
@@ -54,6 +56,20 @@ class AI_News_Publisher_Endpoint {
                 'methods'             => WP_REST_Server::READABLE,
                 'callback'            => array($this, 'handle_categories'),
                 'permission_callback' => array($this, 'check_api_permission'),
+            ));
+
+            // Site Downtime Shield Status (Authenticated Read)
+            register_rest_route($ns, '/shield', array(
+                'methods'             => WP_REST_Server::READABLE,
+                'callback'            => array($this, 'handle_shield_get'),
+                'permission_callback' => array($this, 'check_api_permission'),
+            ));
+
+            // Site Downtime Shield Update (Authenticated Terminal-Only Push)
+            register_rest_route($ns, '/shield', array(
+                'methods'             => WP_REST_Server::CREATABLE,
+                'callback'            => array($this, 'handle_shield_update'),
+                'permission_callback' => array($this, 'check_shield_write_permission'),
             ));
         }
     }
@@ -349,6 +365,83 @@ class AI_News_Publisher_Endpoint {
             'success'    => true,
             'count'      => count($cats_data),
             'categories' => $cats_data,
+        ), 200);
+    }
+
+    /**
+     * Permission check for Shield write updates.
+     * Validates standard API key and also honors optional PULSE_SHIELD_WRITE_KEY if defined in wp-config.php.
+     */
+    public function check_shield_write_permission(WP_REST_Request $request) {
+        $base_auth = $this->check_api_permission($request);
+        if (is_wp_error($base_auth)) {
+            return $base_auth;
+        }
+
+        if (defined('PULSE_SHIELD_WRITE_KEY') && PULSE_SHIELD_WRITE_KEY !== '') {
+            $provided_shield_key = $request->get_header('x-pulse-shield-key');
+            if (empty($provided_shield_key) || !hash_equals((string) PULSE_SHIELD_WRITE_KEY, (string) $provided_shield_key)) {
+                return new WP_Error(
+                    'rest_shield_forbidden',
+                    'Invalid or missing operator shield token.',
+                    array('status' => 403)
+                );
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * GET /shield - Return current downtime prevention metrics & incident history
+     */
+    public function handle_shield_get(WP_REST_Request $request) {
+        $data = $this->uptime_shield->get_data();
+        return new WP_REST_Response(array(
+            'success'                 => true,
+            'site_name'               => get_bloginfo('name'),
+            'site_url'                => home_url(),
+            'report_url'              => add_query_arg('pulse-protection-report', '1', home_url('/')),
+            'admin_report_url'        => admin_url('options-general.php?page=pulse-sync-shield'),
+            'prevented_count'         => (int) $data['prevented_count'],
+            'critical_saved'          => (int) $data['critical_saved'],
+            'estimated_minutes_saved' => (int) $data['estimated_minutes_saved'],
+            'status_label'            => $data['status_label'],
+            'status_summary'          => $data['status_summary'],
+            'last_updated'            => $data['last_updated'],
+            'events_count'            => count($data['events']),
+            'events'                  => $data['events'],
+        ), 200);
+    }
+
+    /**
+     * POST /shield - Update downtime prevention count & log prevented incidents
+     */
+    public function handle_shield_update(WP_REST_Request $request) {
+        $payload = $request->get_json_params();
+        if (empty($payload) || !is_array($payload)) {
+            return new WP_Error('invalid_json', 'Request body must be valid JSON.', array('status' => 400));
+        }
+
+        $result = $this->uptime_shield->update_from_payload($payload);
+        if (is_wp_error($result)) {
+            return $result;
+        }
+
+        return new WP_REST_Response(array(
+            'success'                 => true,
+            'site_name'               => get_bloginfo('name'),
+            'site_url'                => home_url(),
+            'report_url'              => add_query_arg('pulse-protection-report', '1', home_url('/')),
+            'admin_report_url'        => admin_url('options-general.php?page=pulse-sync-shield'),
+            'prevented_count'         => (int) $result['prevented_count'],
+            'critical_saved'          => (int) $result['critical_saved'],
+            'estimated_minutes_saved' => (int) $result['estimated_minutes_saved'],
+            'status_label'            => $result['status_label'],
+            'status_summary'          => $result['status_summary'],
+            'last_updated'            => $result['last_updated'],
+            'events_count'            => count($result['events']),
+            'latest_event'            => !empty($result['events']) ? $result['events'][0] : null,
         ), 200);
     }
 

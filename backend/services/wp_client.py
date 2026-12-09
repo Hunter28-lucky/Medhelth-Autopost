@@ -361,6 +361,127 @@ class WordPressClient:
 
         return []
 
+    def _post_json_preserving_redirects(
+        self,
+        url: str,
+        payload: Dict[str, Any],
+        headers: Dict[str, str],
+        timeout: Optional[int] = None,
+    ) -> requests.Response:
+        """POST JSON payload while preserving method and headers across 301/302/307/308 redirects."""
+        import inspect
+        from urllib.parse import urljoin
+
+        post_sig = inspect.signature(requests.post)
+        supports_redirects_arg = (
+            "allow_redirects" in post_sig.parameters
+            or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in post_sig.parameters.values())
+        )
+        target_url = url
+        resp = None
+        for _hop in range(4):
+            post_kwargs: Dict[str, Any] = {
+                "json": payload,
+                "headers": headers,
+                "timeout": timeout or self.timeout,
+            }
+            if supports_redirects_arg:
+                post_kwargs["allow_redirects"] = False
+            if self.proxies:
+                post_kwargs["proxies"] = self.proxies
+            resp = requests.post(target_url, **post_kwargs)
+            if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get("Location"):
+                target_url = urljoin(target_url, resp.headers["Location"])
+                continue
+            break
+        return resp
+
+    def get_shield_status(self, shield_write_key: Optional[str] = None) -> Dict[str, Any]:
+        """Fetch current Downtime Shield prevention stats and event log from WordPress."""
+        headers = self.get_headers()
+        if shield_write_key:
+            headers["X-Pulse-Shield-Key"] = shield_write_key.strip()
+        endpoints = self._get_candidate_endpoints("shield")
+        last_error = None
+
+        for endpoint in endpoints:
+            try:
+                get_kwargs: Dict[str, Any] = {"headers": headers, "timeout": 10}
+                if self.proxies:
+                    get_kwargs["proxies"] = self.proxies
+                resp = requests.get(endpoint, **get_kwargs)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if isinstance(data, dict) and data.get("success"):
+                        data["endpoint_used"] = endpoint
+                        return data
+                elif resp.status_code in (401, 403):
+                    return {
+                        "success": False,
+                        "status_code": resp.status_code,
+                        "endpoint": endpoint,
+                        "error": "Authentication failed. Verify X-Pulse-Sync-Key for this site.",
+                    }
+                elif resp.status_code == 404:
+                    last_error = f"404 Not Found on {endpoint} (update Pulse Content Sync plugin on this site)"
+                    continue
+                else:
+                    last_error = f"HTTP {resp.status_code}: {resp.text[:200]}"
+            except Exception as e:
+                last_error = f"{type(e).__name__}: {e}"
+                continue
+
+        return {
+            "success": False,
+            "error": last_error or f"Could not reach /shield endpoint on {self.base_url}",
+        }
+
+    def update_shield(
+        self,
+        payload: Dict[str, Any],
+        shield_write_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Push a one-way Downtime Shield update (increment/set/add_event) to WordPress."""
+        headers = self.get_headers()
+        if shield_write_key:
+            headers["X-Pulse-Shield-Key"] = shield_write_key.strip()
+        endpoints = self._get_candidate_endpoints("shield")
+        last_error = None
+
+        for endpoint in endpoints:
+            try:
+                resp = self._post_json_preserving_redirects(endpoint, payload, headers, timeout=12)
+                if resp.status_code in (200, 201):
+                    data = resp.json()
+                    if isinstance(data, dict):
+                        data["endpoint_used"] = endpoint
+                        return data
+                elif resp.status_code in (400, 401, 403, 422):
+                    err_msg = resp.text
+                    try:
+                        err_msg = resp.json().get("message", resp.text)
+                    except Exception:
+                        pass
+                    return {
+                        "success": False,
+                        "status_code": resp.status_code,
+                        "endpoint": endpoint,
+                        "error": f"WordPress rejected shield update: {err_msg}",
+                    }
+                elif resp.status_code == 404:
+                    last_error = f"404 Not Found on {endpoint} (update Pulse Content Sync plugin on this site)"
+                    continue
+                else:
+                    last_error = f"HTTP {resp.status_code}: {resp.text[:200]}"
+            except Exception as e:
+                last_error = f"{type(e).__name__}: {e}"
+                continue
+
+        return {
+            "success": False,
+            "error": last_error or f"Could not reach /shield endpoint on {self.base_url}",
+        }
+
     def submit_draft_post(self, post_payload: Dict[str, Any], max_retries: int = 3) -> Dict[str, Any]:
         """
         Send a post draft to WordPress with retry logic and endpoint fallback.
@@ -404,30 +525,7 @@ class WordPressClient:
         for endpoint in endpoints:
             for attempt in range(1, max_retries + 1):
                 try:
-                    import inspect
-                    post_sig = inspect.signature(requests.post)
-                    supports_redirects_arg = (
-                        "allow_redirects" in post_sig.parameters or
-                        any(p.kind == inspect.Parameter.VAR_KEYWORD for p in post_sig.parameters.values())
-                    )
-                    target_url = endpoint
-                    resp = None
-                    for _hop in range(4):
-                        post_kwargs = {
-                            "json": safe_payload,
-                            "headers": headers,
-                            "timeout": self.timeout
-                        }
-                        if supports_redirects_arg:
-                            post_kwargs["allow_redirects"] = False
-                        if self.proxies:
-                            post_kwargs["proxies"] = self.proxies
-                        resp = requests.post(target_url, **post_kwargs)
-                        if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get("Location"):
-                            from urllib.parse import urljoin
-                            target_url = urljoin(target_url, resp.headers["Location"])
-                            continue
-                        break
+                    resp = self._post_json_preserving_redirects(endpoint, safe_payload, headers, timeout=self.timeout)
 
                     # Check for Maintenance mode intercept
                     content_type = resp.headers.get("content-type", "")
