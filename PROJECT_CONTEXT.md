@@ -12,14 +12,14 @@ PulsePublish is a full-stack, multi-site automated publishing and intelligence p
 ┌────────────────────────────────────────────────────────────────────────┐
 │                    REACT MULTI-SITE CONTROL DASHBOARD                  │
 │           (Port 5173 / Single-Port Cloud Host on FastAPI '/')          │
-│   Site Switcher │ Topics (241) │ Content Rules │ Review Queue │ Logs   │
+│   Site Switcher │ Topics (421) │ Content Rules │ Review Queue │ Logs   │
 └───────────────────────────────────┬────────────────────────────────────┘
                                     │ REST API (/api/*) [SafeFetch Resilient]
                                     ▼
 ┌────────────────────────────────────────────────────────────────────────┐
 │                    FASTAPI ASYNCHRONOUS BACKEND (Port 8081)            │
 │  • Auth: Developer Password & HMAC-SHA256 Token (Krish Goswami)        │
-│  • Multi-Site Core: Isolated Site ID routing (MedHealth/HR/CIOtech)    │
+│  • Multi-Site Core: Isolated Site ID routing (6 Connected Sites)       │
 │  • Research Engine: PubMed/Europe PMC (Med), DDG HR, DDG Tech/Biz      │
 │  • AI Engine: OpenRouter Free Cascade + 550–800w Procedural Fallback   │
 │  • Dedup Engine: Site-Scoped TF-IDF + Heading/Slug/Template Anti-Coll. │
@@ -29,10 +29,17 @@ PulsePublish is a full-stack, multi-site automated publishing and intelligence p
 └───────────────┬──────────────────────┬───────────────────────┬─────────┘
                 ▼                      ▼                       ▼
 ┌──────────────────────┐ ┌─────────────────────────┐ ┌─────────────────────────┐
-│ SITE 1 MedHealthTime │ │ SITE 2 The HR Review    │ │ SITE 3 CIOtechinsight   │
-│ • 69 Med Categories  │ │ • 60 HR Categories      │ │ • 112 Custom WP Cats    │
-│ • post_status='draft'│ │ • post_status='draft'   │ │ • https://ciotechinsight│
+│ SITES 1 & 6 (Medical)│ │ SITES 2 & 5 (HR/Work)   │ │ SITES 3 & 4 (Tech/GRC)  │
+│ • MedHealthTimes (69)│ │ • The HR Review (60)    │ │ • CIOtechinsight (112)  │
+│ • Medline👀 (71)     │ │ • HR TechInsight (56)   │ │ • GRC TechInsight (53)  │
 └──────────────────────┘ └─────────────────────────┘ └─────────────────────────┘
+                                    ▲
+                                    │ One-Way Push (Terminal Only)
+┌───────────────────────────────────┴────────────────────────────────────┐
+│        TERMINAL-ONLY DOWNTIME SHIELD CLI (./pulse-shield)              │
+│  • Pushes prevented downtime/error counts & incident logs to WP /shield │
+│  • WordPress UI is strictly Read-Only + 1-Click Executive PDF Report   │
+└────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
@@ -41,14 +48,17 @@ PulsePublish is a full-stack, multi-site automated publishing and intelligence p
 
 | Key / Variable | Value / Configuration | Location |
 |---|---|---|
-| **Developer Name** | `Krish Goswami` | `backend/config.py` |
+| **Developer / Sole Owner** | `Krish Goswami` (also known as `Harsh Bardhan Kumar`) | `backend/config.py`, `wp-plugin/` |
 | **Developer Password** | `krish@dev2026` | `backend/.env`, `backend/config.py` |
 | **OpenRouter API Key** | `sk-or-v1-1c05370f...` (Stored locally in `backend/.env`) | `backend/.env` |
 | **Active AI Provider** | `openrouter` (100% Free Tier Cascade) | `backend/config.py` |
 | **Primary Free Model** | `inclusionai/ling-3.0-flash-sante:free` | `backend/config.py` |
-| **Site 1 (MedHealth Times)** | `http://sh012.global.temp.domains/~ttprdsmy/medhealthtimes` | ID 1, `managed_sites` |
-| **Site 2 (The HR Review)** | `https://thehrreview.com` | ID 2, `managed_sites` |
+| **Site 1 (MedHealth Times)** | `https://medhealthtimes.com` (69 topics) | ID 1, `managed_sites` |
+| **Site 2 (The HR Review)** | `https://thehrreview.com` (60 topics) | ID 2, `managed_sites` |
 | **Site 3 (CIOtechinsight)** | `https://ciotechinsight.com` (112 synced WP categories) | ID 3, `managed_sites` |
+| **Site 4 (GRC)** | `https://grctechinsight.com` (53 synced WP categories) | ID 4, `managed_sites` |
+| **Site 5 (HR)** | `https://hrtechinsight.com` (56 synced WP categories) | ID 5, `managed_sites` |
+| **Site 6 (Medline👀)** | `https://medlinereview.com` (71 synced WP categories) | ID 6, `managed_sites` |
 | **WordPress API Sync Key** | `k60pRp6jNGAf9CdjexXHfsofXGqzlyoq` (Shared across connected sites) | `backend/.env` / DB |
 | **WordPress Headers** | `X-Pulse-Sync-Key` / `X-WP-AI-Key` | `backend/services/wp_client.py` |
 | **GitHub Repository** | `https://github.com/Hunter28-lucky/Medhelth-Autopost.git` | Remote `origin/main` |
@@ -68,13 +78,15 @@ web post/
 ├── build.sh                    # Linux/Render native build script
 ├── start.command               # Double-clickable macOS launcher
 ├── start.sh                    # Linux/macOS shell launcher
+├── pulse-shield                # Terminal-only launcher for Downtime Shield CLI
 ├── backend/
 │   ├── .env                    # Local secrets (ignored by git for secret scanning)
 │   ├── .env.example            # Sample environment variables
+│   ├── cli_shield.py           # Terminal-only one-way Downtime Shield CLI controller
 │   ├── config.py               # Pydantic-style system settings & defaults
 │   ├── database.py             # SQLite async engine, WAL mode, composite unique indexes
 │   ├── models.py               # ManagedSite, Topic, ContentRule, ResearchArticle, GeneratedPost, PipelineRun
-│   ├── publisher.db            # Seeded SQLite database (3+ sites, 241 topics, isolated rules)
+│   ├── publisher.db            # Seeded SQLite database (6 sites, 421 topics, isolated rules)
 │   ├── requirements.txt        # Python dependencies (includes lxml_html_clean)
 │   ├── schemas.py              # Defensively nullable Pydantic request/response schemas
 │   ├── seed_user_categories.py # Category seed scripts for MedHealth Times and The HR Review
@@ -90,16 +102,16 @@ web post/
 │   │   ├── research_engine.py  # Article crawler, trafilatura, key fact extractor
 │   │   ├── scheduler.py        # APScheduler background runner per site
 │   │   ├── search_providers.py # Provider factory (free_online, serpapi, newsapi)
-│   │   ├── wp_client.py        # WordPress REST client (HTTPS/301 POST preservation, custom cat support)
+│   │   ├── wp_client.py        # WordPress REST client (HTTPS/301 POST preservation, custom cat & shield support)
 │   │   └── yoast_optimizer.py  # Yoast SEO 28.4 compliance & self-healing H5/no-colon auto-fixer
-│   └── tests/                  # 14 Pytest test suites including multisite isolation (100% passing)
+│   └── tests/                  # Pytest suites (multisite isolation, Yoast, Downtime Shield, etc.)
 ├── frontend/
 │   ├── dist/                   # Production React build (served by FastAPI at '/')
 │   ├── src/
 │   │   ├── App.jsx             # Main dashboard layout, site switcher, safeFetchJson resilience
 │   │   ├── apiClient.js        # Global fetch interceptor (appends Bearer token)
 │   │   ├── components/
-│   │   │   ├── TopicManager.jsx        # 129 categories manager, keyword editor, bulk import
+│   │   │   ├── TopicManager.jsx        # Categories manager, keyword editor, bulk import
 │   │   │   ├── ContentRulesEditor.jsx  # Tone, word count, style cloner, site-specific rules
 │   │   │   ├── DraftReviewQueue.jsx    # Review gate, preview modal, Yoast score pills
 │   │   │   ├── YoastSeoInspector.jsx   # Live Yoast SEO & readability audit modal
@@ -107,8 +119,13 @@ web post/
 │   │   │   ├── SiteManager.jsx         # Multi-site configuration, health check & test connection
 │   │   │   └── SystemSettings.jsx      # OpenRouter key, WP keys, scheduler toggle
 ├── wp-plugin/
-│   ├── pulse-content-sync.zip  # Compiled distributable WordPress stealth plugin (v2.8.4)
-│   └── ai-news-publisher/      # Plugin source code (v2.8.4 by Krish Goswami)
+│   ├── pulse-content-sync.zip  # Compiled distributable WordPress stealth plugin (v2.9.0)
+│   └── ai-news-publisher/      # Plugin source code (v2.9.0, owned by Krish Goswami / Harsh Bardhan Kumar)
+│       └── includes/
+│           ├── class-admin-settings.php
+│           ├── class-api-endpoint.php
+│           ├── class-post-creator.php
+│           └── class-uptime-shield.php # Read-only Downtime Shield + Executive PDF report
 ```
 
 ---
@@ -117,21 +134,33 @@ web post/
 
 The system hosts multiple independent publications within a single unified backend and dashboard while maintaining 100% data and editorial isolation:
 
-### A. Managed Sites Taxonomy
-1. **MedHealth Times (`site_id = 1`)**:
-   - Target URL: `http://sh012.global.temp.domains/~ttprdsmy/medhealthtimes`
+### A. Managed Sites Taxonomy (6 Active Sites, 421 Topics)
+1. **MedHealth Times (`site_id = 1`, slug `medhealthtimes`)**:
+   - Target URL: `https://medhealthtimes.com`
    - Niche: Clinical research, medical breakthroughs, biotechnology, pharmaceutical news.
    - Topics: 69 active medical categories.
-2. **The HR Review (`site_id = 2`)**:
+2. **The HR Review (`site_id = 2`, slug `thehrreview`)**:
    - Target URL: `https://thehrreview.com`
    - Niche: Strategic Human Resources, workplace leadership, talent management, employee experience, and HR technology.
    - Topics: 60 active HR categories.
-3. **CIOtechinsight (`site_id = 3`)**:
+3. **CIOtechinsight (`site_id = 3`, slug `ciotechinsight`)**:
    - Target URL: `https://ciotechinsight.com`
    - Niche: Enterprise IT, Cloud, Cybersecurity, AR/VR, AI, GRC, and digital leadership (`domain_mode = "tech_business"`).
    - Topics: 112 WordPress-synced categories (preserved cleanly with `preserve_custom_categories=True`).
-4. **Custom Added Sites (`site_id >= 4`)**:
-   - Added seamlessly through **Manage Websites** with 1-click WordPress connection testing (`/api/sites/test-connection`), live WordPress category syncing (`POST /api/sites/{id}/sync-categories`), and auto-created isolated `ContentRule` defaults.
+4. **GRC (`site_id = 4`, slug `grc`)**:
+   - Target URL: `https://grctechinsight.com`
+   - Niche: Governance, Risk, Compliance, cybersecurity, enterprise technology.
+   - Topics: 53 WordPress-synced categories.
+5. **HR (`site_id = 5`, slug `hr`)**:
+   - Target URL: `https://hrtechinsight.com`
+   - Niche: HR technology, workforce trends, talent & leadership.
+   - Topics: 56 WordPress-synced categories.
+6. **Medline👀 (`site_id = 6`, slug `medline`)**:
+   - Target URL: `https://medlinereview.com`
+   - Niche: Medical review, clinical breakthroughs, healthcare news.
+   - Topics: 71 WordPress-synced categories.
+7. **Custom Added Sites (`site_id >= 7`)**:
+   - Added seamlessly through **Manage Websites** with 1-click WordPress connection testing (`/api/sites/test-connection`), live WordPress category syncing (`POST /api/sites/{id}/sync-categories`), and auto-created isolated `ContentRule` defaults. Always sync live Render additions into `backend/publisher.db` before pushing.
 
 ### B. Database Schema & Composite Unique Indexes
 - SQLite index `uq_topics_site_id_name ON topics (site_id, name)`:
@@ -183,12 +212,21 @@ The system hosts multiple independent publications within a single unified backe
   - Paragraph length ($\le 150$ words) and sentence length ($\le 20$ words for 75%+).
 - Includes **Auto-Fixer (`auto_fix_draft_to_green`)**: Automatically injects missing focus keyphrase and transition words to guarantee 100% Green lights.
 
-### C. WordPress Stealth Connector (`Pulse Content Sync` v2.8.4)
-- Located in `wp-plugin/ai-news-publisher/` and packaged as `pulse-content-sync.zip`.
-- **Endpoints**: `/wp-json/pulse-sync/v1/posts` and `/wp-json/pulse-sync/v1/health`.
-- **Stealth Architecture**: Completely white-labeled as "Pulse Content Sync by Krish Goswami" with zero AI disclosures on the WordPress site.
+### C. WordPress Stealth Connector (`Pulse Content Sync` v2.9.0)
+- Located in `wp-plugin/ai-news-publisher/` and packaged as `pulse-content-sync.zip` (also mirrored to `wp-plugin/ai-news-publisher.zip`, `frontend/public/`, and `frontend/dist/` via `wp-plugin/package-plugin.sh`).
+- **Endpoints**: `/wp-json/pulse-sync/v1/post` (and `/posts`), `/health`, `/inspect`, `/categories`, and `GET`/`POST /shield` (with legacy `/wp-json/ai-news-publisher/v1/*` compatibility).
+- **Stealth & Ownership Architecture**: Solely created and completely owned by **Krish Goswami (also known as Harsh Bardhan Kumar)** (`© 2026 Krish Goswami. All Rights Reserved.`), with zero AI prompt or scraping disclosures on WordPress.
 - **Direct Download**: Served directly at `https://anaya-web-post-ting-agent.onrender.com/pulse-content-sync.zip` for 1-click installation.
 - **Draft Guarantee**: Posts are strictly inserted with `post_status => 'draft'`.
+
+### D. Read-Only Downtime Shield & Terminal-Only CLI (`./pulse-shield`)
+- **WordPress Plugin Display (`wp-plugin/ai-news-publisher/includes/class-uptime-shield.php`)**:
+  - Surfaces read-only outage & error prevention counts on **Plugins → Downtime Shield**, **Settings → Pulse Sync** header pill, **Settings → Downtime Shield** (`options-general.php?page=pulse-sync-shield`), **WP Admin Dashboard Widget**, **Admin Bar Pill**, `[pulse_downtime_shield]` shortcode, and a standalone **Open Shareable Report Page** (`?pulse-protection-report=1`).
+  - **1-Click Executive PDF Report**: Both the WP Admin Shield page and `?pulse-protection-report=1` include a **Download Full PDF Report** button (`@media print` A4 layout) displaying total errors prevented, critical outages averted, downtime saved, and an incident-by-incident breakdown of root cause, visitor/business impact averted, and how Pulse Shield + terminal intervention prevented/resolved each failure.
+  - **One-Way Security Model**: Strictly read-only on WordPress — zero HTML forms, zero edit/reset controls, and zero reverse connections or terminal access back to the developer's machine.
+- **Terminal-Only Control (`./pulse-shield` + `backend/cli_shield.py`)**:
+  - Uses `WordPressClient.get_shield_status()` and `WordPressClient.update_shield()` (`backend/services/wp_client.py`) to communicate one-way from the Antigravity/local terminal to any site's `/wp-json/pulse-sync/v1/shield` endpoint using `X-Pulse-Sync-Key` (plus optional `X-Pulse-Shield-Key` / `PULSE_SHIELD_WRITE_KEY`).
+  - Commands: `./pulse-shield sites`, `ping --site <id|slug|name>`, `status`, `prevent --count N --type ... --severity ... --minutes M --date "YYYY-MM-DD HH:MM:SS" --note ... [--cause ... --prevention ... --impact ...]`, `set`, `reset`, and `interactive` (also accepts `--url <wp_url>` directly).
 
 ---
 
@@ -215,6 +253,8 @@ The system hosts multiple independent publications within a single unified backe
    - Upgraded multi-site management UI (`SiteManager.jsx`, `SystemSettings.jsx`) with seamless add/edit/test-connection, 1-click WordPress category sync, and JSON workspace backup/restore.
    - Fixed zero-overlap variation across consecutive posts (`procedural_writer.py`, `dedup_engine.py`).
    - Updated target article length to **550–800 words**, subheadings from `<h6><strong>` to **`<h5><strong>`**, stripped all editorial colons (`:`) from titles/meta/excerpts/headings/body text, fixed `?.` punctuation and acronym casing (`AR VR`), and synced Render live Site #3 (`CIOtechinsight`, 112 topics) cleanly into `backend/publisher.db`.
+   - Added **Read-Only Downtime & Error Prevention Shield** (`class-uptime-shield.php`, `/shield` REST endpoints, Executive PDF report on `?pulse-protection-report=1` & WP Admin, sole ownership/copyright attribution for **Krish Goswami / Harsh Bardhan Kumar**) and terminal-only `./pulse-shield` CLI (`backend/cli_shield.py`, `WordPressClient.get_shield_status`/`update_shield`, verified in `backend/tests/test_downtime_shield.py`).
+   - Synced all **6 live websites** (`MedHealth Times`, `The HR Review`, `CIOtechinsight`, `GRC`, `HR`, `Medline👀` — 421 total topics & rules) from Render into `backend/publisher.db` so future deploys preserve every manual site and category.
 
 ---
 
