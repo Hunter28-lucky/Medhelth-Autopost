@@ -78,10 +78,12 @@ web post/
 ├── build.sh                    # Linux/Render native build script
 ├── start.command               # Double-clickable macOS launcher
 ├── start.sh                    # Linux/macOS shell launcher
+├── pulse-publish               # Fast concurrent terminal CLI to generate & push posts to 1 or all 6 sites
 ├── pulse-shield                # Terminal-only launcher for Downtime Shield CLI
 ├── backend/
 │   ├── .env                    # Local secrets (ignored by git for secret scanning)
 │   ├── .env.example            # Sample environment variables
+│   ├── cli_publish.py          # Concurrent terminal publisher (sync, test, run across all sites)
 │   ├── cli_shield.py           # Terminal-only one-way Downtime Shield CLI controller
 │   ├── config.py               # Pydantic-style system settings & defaults
 │   ├── database.py             # SQLite async engine, WAL mode, composite unique indexes
@@ -228,6 +230,13 @@ The system hosts multiple independent publications within a single unified backe
   - Uses `WordPressClient.get_shield_status()` and `WordPressClient.update_shield()` (`backend/services/wp_client.py`) to communicate one-way from the Antigravity/local terminal to any site's `/wp-json/pulse-sync/v1/shield` endpoint using `X-Pulse-Sync-Key` (plus optional `X-Pulse-Shield-Key` / `PULSE_SHIELD_WRITE_KEY`).
   - Commands: `./pulse-shield sites`, `ping --site <id|slug|name>`, `status`, `prevent --count N --type ... --severity ... --minutes M --date "YYYY-MM-DD HH:MM:SS" --note ... [--cause ... --prevention ... --impact ...]`, `set`, `reset`, and `interactive` (also accepts `--url <wp_url>` directly).
 
+### E. Fast Concurrent Terminal Publisher (`./pulse-publish` + `backend/cli_publish.py`)
+- **Purpose**: Eliminates slow sequential runs and Render-to-WP cloud firewall timeouts when publishing or managing sites directly from the terminal, while running the **exact same full-quality pipeline**.
+- **How it stays fast without sacrificing quality**:
+  1. **1-Second OpenRouter Preflight (`_check_openrouter_preflight`)**: Tests OpenRouter once upfront; if an expired/invalid key returns `HTTP 401`, it skips redundant multi-model cascade retries across all 6 sites and goes directly to the 550–800w `procedural_writer` (still running full live research, TF-IDF dedup, `<h5><strong>` normalization, zero-colon stripping, and `yoast_optimizer` 100% Green auto-fix). If OpenRouter is valid, it uses OpenRouter normally.
+  2. **Concurrent Per-Site Async Execution**: Uses isolated `AsyncSessionLocal()` sessions per site via `asyncio.gather()` and non-blocking `asyncio.to_thread()` for `WordPressClient.submit_draft_post()`, generating & pushing across all 6 websites in parallel (~15–25s instead of several minutes).
+  3. **Live Render Sync (`./pulse-publish sync`)**: Pulls the latest sites, content rules, and topics from Render (`export-backup`) into `backend/publisher.db` and truncates the SQLite WAL cleanly in 1 command.
+
 ---
 
 ## 6. Mandatory Data Persistence Rule & Solved Gotchas
@@ -249,30 +258,38 @@ The system hosts multiple independent publications within a single unified backe
    - When multiple sites share category names (e.g. "Featured", "Trending"), global unique indexes on `topics(name)` cause SQLite `IntegrityError`. Always use composite unique index `(site_id, name)`.
 4. **GitHub Push Protection (Secret Scanning)**:
    - Never commit raw plaintext API keys (e.g. `sk-or-v1-...`) to Git. Keep secrets in `backend/.env` (which is git-ignored) and use `sync: false` in `render.yaml`.
-5. **Recent Changes Log (Dec 2026)**:
+5. **Render Cloud Outbound Timeout vs Local Workspace Push**:
+   - `WordPressClient.submit_draft_post()` is synchronous; calling `POST /api/drafts/{id}/action` (`push_to_wp`) on Render's single uvicorn worker can time out (60s+) if the WordPress host firewall blocks/throttles Render's cloud IP. From the Antigravity/local terminal, **always prefer `./pulse-publish run` or `WordPressClient` directly from the workspace**, which connects cleanly to all 6 WordPress sites (~2–3s connectivity check, ~22s to push all 6 drafts).
+6. **OpenRouter HTTP 401 Key Rotation**:
+   - If OpenRouter returns `HTTP 401: User not found`, cascade retries across 5 models add latency before falling back to `procedural_writer.py`. Update `OPENROUTER_API_KEY` in `backend/.env` & Render env vars when rotating keys; `./pulse-publish run` automatically preflights once and avoids wasted 401 retries.
+7. **Recent Changes Log (Dec 2026)**:
    - Upgraded multi-site management UI (`SiteManager.jsx`, `SystemSettings.jsx`) with seamless add/edit/test-connection, 1-click WordPress category sync, and JSON workspace backup/restore.
    - Fixed zero-overlap variation across consecutive posts (`procedural_writer.py`, `dedup_engine.py`).
    - Updated target article length to **550–800 words**, subheadings from `<h6><strong>` to **`<h5><strong>`**, stripped all editorial colons (`:`) from titles/meta/excerpts/headings/body text, fixed `?.` punctuation and acronym casing (`AR VR`), and synced Render live Site #3 (`CIOtechinsight`, 112 topics) cleanly into `backend/publisher.db`.
    - Added **Read-Only Downtime & Error Prevention Shield** (`class-uptime-shield.php`, `/shield` REST endpoints, Executive PDF report on `?pulse-protection-report=1` & WP Admin, sole ownership/copyright attribution for **Krish Goswami / Harsh Bardhan Kumar**) and terminal-only `./pulse-shield` CLI (`backend/cli_shield.py`, `WordPressClient.get_shield_status`/`update_shield`, verified in `backend/tests/test_downtime_shield.py`).
    - Synced all **6 live websites** (`MedHealth Times`, `The HR Review`, `CIOtechinsight`, `GRC`, `HR`, `Medline👀` — 421 total topics & rules) from Render into `backend/publisher.db` so future deploys preserve every manual site and category.
+   - Generated & pushed 1 fresh draft post to every connected website (`MedHealth Times` WP `#3367`, `The HR Review` WP `#4296`, `CIOtechinsight` WP `#3385`, `GRC` WP `#4106`, `HR` WP `#3648`, `Medline👀` WP `#3311`) and added `./pulse-publish` (`backend/cli_publish.py` + `backend/tests/test_cli_publish.py`) for fast 1-command concurrent terminal publishing.
 
 ---
 
-## 7. How to Run Locally & Verify
+## 7. Fast Terminal-Only Operations Playbook & Local Verification
 
 ```bash
-# 1. Start backend
+# A. Fast Terminal Publishing & Site Sync (All 6 Websites)
+./pulse-publish sync                       # Sync latest sites/topics/rules from Render into publisher.db
+./pulse-publish test                       # Concurrently test WP plugin connectivity across all 6 sites (~3s)
+./pulse-publish run --site all             # Generate 1 Yoast-Green draft per site & push all 6 concurrently
+./pulse-publish run --site grc --topic "Cloud Security"  # Target a single website & topic
+
+# B. Terminal-Only Downtime Shield Management (One-Way -> WordPress)
+./pulse-shield sites                       # List all 6 sites
+./pulse-shield status --site grc           # Read current prevented count & events
+./pulse-shield prevent --site grc --count 1 --type "Internal Server Error (500)" --severity critical --minutes 60 --note "Resolved fault"
+
+# C. Standard Local Dev & Test Suite
 PYTHONPATH=. ./backend/venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8081
-
-# 2. Start frontend dev server
 cd frontend && npm run dev -- --host 127.0.0.1 --port 5173
-
-# 3. Or launch both in 1 click (macOS)
 ./start.command
-
-# 4. Run test suite
-PYTHONPATH=. ./backend/venv/bin/pytest backend/tests/ -v
-
-# 5. Build production frontend
+PYTHONPATH=. python3 -m pytest backend/tests/test_cli_publish.py backend/tests/test_downtime_shield.py backend/tests/test_multisite.py backend/tests/test_auth.py -v
 npm --prefix frontend run build
 ```

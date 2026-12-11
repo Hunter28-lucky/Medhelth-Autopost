@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
+cd "$DIR"
+
+if [ -x "$DIR/backend/venv/bin/python" ]; then
+    PYTHON_BIN="$DIR/backend/venv/bin/python"
+else
+    PYTHON_BIN="python3"
+fi
+
+PYTHONPATH="$DIR" exec "$PYTHON_BIN" "$DIR/backend/cli_publish.py" "$@"
