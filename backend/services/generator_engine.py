@@ -7,7 +7,11 @@ from bs4 import BeautifulSoup
 from backend.models import ContentRule
 from backend.config import settings
 from backend.services.openrouter_client import OpenRouterClient
-from backend.services.procedural_writer import strip_editorial_colons, _normalize_acronyms
+from backend.services.procedural_writer import (
+    strip_editorial_colons,
+    strip_links_and_urls,
+    _normalize_acronyms,
+)
 from backend.services.wp_client import normalize_categories_for_wp
 
 logger = logging.getLogger("publisher.generator")
@@ -16,8 +20,8 @@ def clean_semantic_post_html(html_content: str) -> str:
     """
     Normalizes article HTML strictly to the WordPress Classic Editor standard:
     - Headings strictly formatted as <h5><strong>Subheading Title</strong></h5> (Classic Editor breadcrumb 'H5 » STRONG').
-    - Body content in clean <p>...</p> tags with zero editorial colons (:).
-    - Strips all callout boxes (div.key-takeaways, etc.), FAQ items, blockquotes, and disclaimers from the body.
+    - Body content in clean <p>...</p> tags with zero editorial colons (:) and ZERO hyperlinks or URLs.
+    - Strips all <a> anchor tags, raw URLs, callout boxes (div.key-takeaways, etc.), FAQ items, blockquotes, and disclaimers from the body.
     - Strips any wrapper divs and inline styles.
     """
     if not html_content:
@@ -33,6 +37,19 @@ def clean_semantic_post_html(html_content: str) -> str:
     for el in list(soup.find_all(class_=re.compile(r"key-takeaways|takeaways|faq|disclaimer|medical-disclaimer", re.I))):
         el.decompose()
 
+    # 2b. Strictly remove or unwrap all <a> hyperlinks (never allow links inside generated post body)
+    domain_or_url_re = re.compile(
+        r"^(?:https?://|www\.|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|edu|gov|io|co|uk|news|info|biz|ai|dev)(?:/.*)?)$",
+        re.I,
+    )
+    for a in list(soup.find_all("a")):
+        a_text = a.get_text().strip()
+        if not a_text or domain_or_url_re.match(a_text):
+            a.decompose()
+        else:
+            a.unwrap()
+    soup.smooth()
+
     # 3. Remove unwanted headings (FAQ, Takeaways, Disclaimer) and normalize legitimate headings to H5
     for h in list(soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6"])):
         if h.parent is None:
@@ -44,11 +61,12 @@ def clean_semantic_post_html(html_content: str) -> str:
         else:
             new_h = soup.new_tag("h5")
             new_strong = soup.new_tag("strong")
-            new_strong.string = strip_editorial_colons(_normalize_acronyms(htext), is_title=True)
+            cleaned_htext = strip_links_and_urls(htext)
+            new_strong.string = strip_editorial_colons(_normalize_acronyms(cleaned_htext), is_title=True)
             new_h.append(new_strong)
             h.replace_with(new_h)
 
-    # 4. Clean paragraphs, strip editorial colons from text nodes, and remove disclaimer paragraphs
+    # 4. Clean paragraphs, strip links/URLs and editorial colons from text nodes, and remove disclaimer paragraphs
     for p in list(soup.find_all("p")):
         if p.parent is None:
             continue
@@ -60,9 +78,12 @@ def clean_semantic_post_html(html_content: str) -> str:
             p.attrs = {}
             for node in list(p.descendants):
                 if isinstance(node, NavigableString):
-                    cleaned = strip_editorial_colons(_normalize_acronyms(str(node)), is_title=False)
+                    cleaned = strip_links_and_urls(str(node))
+                    cleaned = strip_editorial_colons(_normalize_acronyms(cleaned), is_title=False)
                     if cleaned != str(node):
                         node.replace_with(NavigableString(cleaned))
+            if not p.get_text().strip():
+                p.decompose()
 
     # 5. Unwrap all remaining divs (leaving only semantic h5/strong and p)
     while soup.find("div"):
@@ -75,13 +96,14 @@ def clean_semantic_post_html(html_content: str) -> str:
 
 
 def _sanitize_draft_editorial_fields(res: Dict[str, Any]) -> Dict[str, Any]:
-    """Strip editorial colons and normalize acronyms across metadata fields without altering URLs."""
+    """Strip links/URLs, editorial colons, and normalize acronyms across metadata fields without altering sources_used."""
     for key, is_title in [("title", True), ("meta_title", True), ("meta_description", False), ("excerpt", False)]:
         if isinstance(res.get(key), str) and res[key].strip():
-            res[key] = strip_editorial_colons(_normalize_acronyms(res[key]), is_title=is_title)
+            cleaned = strip_links_and_urls(res[key])
+            res[key] = strip_editorial_colons(_normalize_acronyms(cleaned), is_title=is_title)
     if isinstance(res.get("key_takeaways"), list):
         res["key_takeaways"] = [
-            strip_editorial_colons(_normalize_acronyms(str(t)), is_title=False)
+            strip_editorial_colons(_normalize_acronyms(strip_links_and_urls(str(t))), is_title=False)
             for t in res["key_takeaways"]
             if str(t).strip()
         ]
@@ -181,7 +203,8 @@ class ContentGenerator:
                 f"4. 7-9 SECTION ARCHITECTURE (Target {target_min}-{target_max} words total, aiming around {target_mid} words):\n"
                 "   - 7 to 9 concise sections with 2 to 3 short paragraphs each (2-3 sentences per paragraph, 30-50 words).\n"
                 "5. NO COLONS & CLEAN ACRONYMS: NEVER use colons (:) anywhere in title, excerpt, meta_title, meta_description, subheadings, or body_html paragraphs. Write complete prose using commas or dashes instead. Keep acronyms uppercase (AI, AR, VR, HR, IT, API).\n"
-                "6. OUTPUT FORMAT: Respond ONLY with a valid JSON object matching the requested schema. No markdown formatting outside the JSON."
+                "6. NO LINKS OR URLS (STRICTLY PROHIBITED): NEVER insert any hyperlinks (<a href=...>), anchor tags, Markdown links ([text](url)), raw URLs (http://, https://, www.), or bare website domains (e.g. forbes.com, shrm.org) anywhere inside title, excerpt, meta_title, meta_description, subheadings, or body_html. Refer to publications by clean editorial name only (e.g. 'Forbes', 'SHRM').\n"
+                "7. OUTPUT FORMAT: Respond ONLY with a valid JSON object matching the requested schema. No markdown formatting outside the JSON."
             )
             focus_examples = "'Applicant Tracking Systems', 'Employee Retention Strategies', 'AI Workforce Automation', 'Hybrid Workplace Policy', 'Payroll Tax Compliance'"
         elif mode == "tech_business":
@@ -201,7 +224,8 @@ class ContentGenerator:
                 f"4. 7-9 SECTION ARCHITECTURE (Target {target_min}-{target_max} words total, aiming around {target_mid} words):\n"
                 "   - 7 to 9 concise sections with 2 to 3 short paragraphs each (2-3 sentences per paragraph, 30-50 words).\n"
                 "5. NO COLONS & CLEAN ACRONYMS: NEVER use colons (:) anywhere in title, excerpt, meta_title, meta_description, subheadings, or body_html paragraphs. Write complete prose using commas or dashes instead. Keep acronyms uppercase (AI, AR, VR, IT, GRC, API, SLA).\n"
-                "6. OUTPUT FORMAT: Respond ONLY with a valid JSON object matching the requested schema. No markdown formatting outside the JSON."
+                "6. NO LINKS OR URLS (STRICTLY PROHIBITED): NEVER insert any hyperlinks (<a href=...>), anchor tags, Markdown links ([text](url)), raw URLs (http://, https://, www.), or bare website domains (e.g. ciodive.com, darkreading.com) anywhere inside title, excerpt, meta_title, meta_description, subheadings, or body_html. Refer to publications by clean editorial name only (e.g. 'CIO Dive', 'Dark Reading').\n"
+                "7. OUTPUT FORMAT: Respond ONLY with a valid JSON object matching the requested schema. No markdown formatting outside the JSON."
             )
             focus_examples = "'Zero Trust Architecture', 'AI Governance Policy', 'Cloud Cost Optimization', 'Third Party Risk', 'Enterprise Cyber Resilience'"
         else:
@@ -221,7 +245,8 @@ class ContentGenerator:
                 f"4. 7-9 SECTION ARCHITECTURE (Target {target_min}-{target_max} words total, aiming around {target_mid} words):\n"
                 "   - 7 to 9 concise sections with 2 to 3 short paragraphs each (2-3 sentences per paragraph, 30-50 words).\n"
                 "5. NO COLONS & CLEAN ACRONYMS: NEVER use colons (:) anywhere in title, excerpt, meta_title, meta_description, subheadings, or body_html paragraphs. Write complete prose using commas or dashes instead. Keep medical/tech acronyms uppercase (AI, MRI, FDA, ICU, EHR).\n"
-                "6. OUTPUT FORMAT: Respond ONLY with a valid JSON object matching the requested schema. No markdown formatting outside the JSON."
+                "6. NO LINKS OR URLS (STRICTLY PROHIBITED): NEVER insert any hyperlinks (<a href=...>), anchor tags, Markdown links ([text](url)), raw URLs (http://, https://, www.), or bare website domains (e.g. nejm.org, pubmed.ncbi.nlm.nih.gov) anywhere inside title, excerpt, meta_title, meta_description, subheadings, or body_html. Refer to journals by clean editorial name only (e.g. 'NEJM', 'Nature Medicine', 'PubMed').\n"
+                "7. OUTPUT FORMAT: Respond ONLY with a valid JSON object matching the requested schema. No markdown formatting outside the JSON."
             )
             focus_examples = "'Linked-Color Imaging', 'Endoscopic Cancer Screening', 'Clinical AI Screening', 'Gastric Detection Model'"
 
@@ -236,6 +261,7 @@ CONTENT RULES & CONFIGURATION:
 - Style Guide Directives: {rules.style_guide_text}
 - Mandatory Disclaimer Text: {rules.disclaimer_text}
 - Punctuation Rule: NEVER put colons (:) anywhere in the headline, meta description, excerpt, subheadings, or body paragraphs.
+- Strict No-Links Rule: NEVER include any <a> hyperlinks, Markdown links, raw URLs (http://, https://, www.), or .com/.org domain links anywhere in the article body, title, headings, excerpt, or meta tags.
 
 CRITICAL YOAST SEO & READABILITY DIRECTIVES (MUST ACHIEVE ALL GREEN BULLETS):
 1. Choose a clear 2-4 word FOCUS KEYPHRASE (e.g. {focus_examples}).
@@ -294,7 +320,7 @@ Please generate a complete, structured JSON response with the following keys:
   "title": "Compelling, accurate H1 title (avoid clickbait)",
   "slug": "kebab-case-slug-containing-focus-keyphrase",
   "excerpt": "A concise 2-sentence executive summary (under 160 characters)",
-  "body_html": "Full article formatted strictly with clean <h5><strong>Subheading</strong></h5> headings and <p> paragraph tags across 7-9 concise sections (strictly """ + f"{target_min}-{target_max}" + """ words total, NO colons ':'). Do NOT include <h1>, <h2>, <h6>, <div>, or inline style attributes in body_html.",
+  "body_html": "Full article formatted strictly with clean <h5><strong>Subheading</strong></h5> headings and <p> paragraph tags across 7-9 concise sections (strictly """ + f"{target_min}-{target_max}" + """ words total, NO colons ':', NO <a> links, NO URLs). Do NOT include <h1>, <h2>, <h6>, <div>, <a>, URLs, or inline style attributes in body_html.",
   "meta_title": "SEO Title (45-60 characters, keyword frontloaded, NO colons ':')",
   "meta_description": "Compelling Meta Description (strictly 135-155 characters) containing the focus keyphrase and NO colons ':'",
   "tags": ["tag1", "tag2", "tag3", "tag4"],

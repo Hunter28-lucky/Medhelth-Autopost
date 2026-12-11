@@ -61,7 +61,20 @@ class AI_News_Publisher_Post_Creator {
         // 6. Unwrap any remaining generic divs
         $raw_html = preg_replace('/<\/?div\b[^>]*>/is', '', $raw_html);
 
-        // 7. Remove empty paragraphs and disclaimers in paragraphs
+        // 7. Strictly prohibit any hyperlinks (<a> tags) or raw URLs in post body
+        $raw_html = preg_replace('/\s*(?:Additional reporting is published by|As documented in the published research(?:\s+(?:at|on|by))?)\s*[^.?!]*\.?/is', '', $raw_html);
+        $raw_html = preg_replace_callback('/<a\b[^>]*>(.*?)<\/a>/is', function($m) {
+            $inner = trim(strip_tags($m[1]));
+            if ($inner === '' || preg_match('/^(?:https?:\/\/|www\.|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|edu|gov|io|co|uk|news|info|biz|ai|dev)(?:\/.*)?)$/i', $inner)) {
+                return '';
+            }
+            return $inner;
+        }, $raw_html);
+        $raw_html = preg_replace('/https?:\/\/[^\s<>"\')]+/i', '', $raw_html);
+        $raw_html = preg_replace('/\bwww\.[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/[^\s<>"\')]*)?/i', '', $raw_html);
+        $raw_html = preg_replace('/\s+([.,;!?])/', '$1', $raw_html);
+
+        // 8. Remove empty paragraphs and disclaimers in paragraphs
         $raw_html = preg_replace('/<p\b[^>]*>\s*(?:medical disclaimer:|disclaimer:).*?<\/p>/is', '', $raw_html);
         $raw_html = preg_replace('/<p\b[^>]*>/is', '<p>', $raw_html);
         $raw_html = preg_replace('/<p>\s*<\/p>/is', '', $raw_html);

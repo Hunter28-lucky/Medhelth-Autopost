@@ -65,6 +65,115 @@ ACRONYM_MAP = {
 }
 
 
+OUTLET_NAME_MAP = {
+    "forbes.com": "Forbes",
+    "shrm.org": "SHRM",
+    "hrdive.com": "HR Dive",
+    "hrexecutive.com": "HR Executive",
+    "worklife.news": "WorkLife",
+    "personneltoday.com": "Personnel Today",
+    "hrdailyadvisor.blr.com": "HR Daily Advisor",
+    "workplaceinsight.net": "Workplace Insight",
+    "sloanreview.mit.edu": "MIT Sloan Management Review",
+    "ciodive.com": "CIO Dive",
+    "cybersecuritydive.com": "Cybersecurity Dive",
+    "darkreading.com": "Dark Reading",
+    "csoonline.com": "CSO Online",
+    "infoworld.com": "InfoWorld",
+    "zdnet.com": "ZDNet",
+    "techcrunch.com": "TechCrunch",
+    "wired.com": "Wired",
+    "arstechnica.com": "Ars Technica",
+    "reuters.com": "Reuters",
+    "bloomberg.com": "Bloomberg",
+    "mckinsey.com": "McKinsey",
+    "hbr.org": "Harvard Business Review",
+    "cnbc.com": "CNBC",
+    "pubmed.ncbi.nlm.nih.gov": "PubMed",
+    "europepmc.org": "Europe PMC",
+    "nature.com": "Nature",
+    "nejm.org": "NEJM",
+    "thelancet.com": "The Lancet",
+    "jamanetwork.com": "JAMA Network",
+    "fda.gov": "FDA",
+    "biopharmadive.com": "BioPharma Dive",
+    "fiercebiotech.com": "Fierce Biotech",
+    "medscape.com": "Medscape",
+    "sciencedaily.com": "ScienceDaily",
+    "thehrreview.com": "The HR Review",
+    "medhealthtimes.com": "MedHealth Times",
+}
+
+
+_DOMAIN_OR_URL_RE = re.compile(
+    r"^(?:https?://|www\.|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|edu|gov|io|co|uk|news|info|biz|ai|dev)(?:/.*)?)$",
+    re.I,
+)
+
+
+def humanize_outlet_name(raw_source: str, fallback: str = "Industry Reporting") -> str:
+    """Convert raw domain strings (e.g. 'www.forbes.com') into clean plain-text publication names."""
+    if not raw_source:
+        return fallback
+    cleaned = re.sub(r"^https?://", "", raw_source.strip(), flags=re.I)
+    cleaned = cleaned.split("/", 1)[0].strip()
+    low = cleaned.lower()
+    if low.startswith("www."):
+        low = low[4:]
+    if low in OUTLET_NAME_MAP:
+        return OUTLET_NAME_MAP[low]
+    # If it still looks like a domain name (e.g. foo.com), strip TLD so WordPress never auto-links it
+    if re.match(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}$", low):
+        parts = low.split(".")
+        brand = parts[-2] if len(parts) >= 2 else parts[0]
+        if brand in ("co", "com", "org", "net", "gov", "edu") and len(parts) >= 3:
+            brand = parts[-3]
+        brand_clean = re.sub(r"[-_]+", " ", brand).strip().title()
+        return _normalize_acronyms(brand_clean) if brand_clean else fallback
+    return cleaned
+
+
+def strip_links_and_urls(text: str) -> str:
+    """
+    Strictly remove all hyperlinks, Markdown links, raw URLs (http/https/www),
+    domain-with-path links, and injected attribution link sentences from editorial text.
+    """
+    if not text:
+        return ""
+    working = str(text)
+    # Remove any legacy Yoast outbound attribution sentence containing links/domains
+    working = re.sub(
+        r"\s*(?:Additional reporting is published by|As documented in the published research(?: at| on| by)?)\s*[^.?!]*\.?",
+        "",
+        working,
+        flags=re.I,
+    )
+
+    # Replace Markdown links [label](url) -> label (or remove if label itself is a URL/domain)
+    def _md_link_repl(match: re.Match) -> str:
+        label = match.group(1).strip()
+        return "" if _DOMAIN_OR_URL_RE.match(label) else label
+
+    working = re.sub(r"\[([^\]]+)\]\((?:https?://|www\.)[^)]+\)", _md_link_repl, working, flags=re.I)
+
+    # Remove full URLs and www.* references
+    working = re.sub(r"https?://[^\s<>\"')]+", "", working, flags=re.I)
+    working = re.sub(r"\bwww\.[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[^\s<>\"')]*)?", "", working, flags=re.I)
+    # Remove domain-with-path strings like example.com/news/post
+    working = re.sub(
+        r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|edu|gov|io|co|uk|news|info|biz|ai|dev)/[^\s<>\"')]*",
+        "",
+        working,
+        flags=re.I,
+    )
+    # Clean leftover empty parentheses and spacing/punctuation artifacts
+    working = re.sub(r"\(\s*\)", "", working)
+    working = re.sub(r"[ \t]{2,}", " ", working)
+    working = re.sub(r"\s+([.,;!?])", r"\1", working)
+    working = re.sub(r"\.\s*\.", ".", working)
+    return working.strip()
+
+
 def _normalize_acronyms(text: str) -> str:
     if not text:
         return ""
@@ -112,7 +221,7 @@ def _pick(rng: random.Random, options: List[str]) -> str:
 def _clean_sentence(raw: str) -> str:
     if not raw:
         return ""
-    cleaned = re.sub(r"https?://\S+", "", raw)
+    cleaned = strip_links_and_urls(raw)
     cleaned = re.sub(r"^[A-Za-z\s&]+(\([^)]*\))?:\s*", "", cleaned)
     cleaned = re.sub(
         r"^(OBJECTIVE|BACKGROUND|METHODS|RESULTS|CONCLUSIONS|CONCLUSION)\s*:\s*",
@@ -902,8 +1011,9 @@ def generate_varied_procedural_draft(
         "key_claims": [],
     }
 
-    raw_title = (primary_article.get("title") or topic_name).strip()
+    raw_title = strip_links_and_urls((primary_article.get("title") or topic_name).strip())
     story_ref = re.sub(r"\s*[-|–—]\s*[^-|–—]{2,40}$", "", raw_title).strip()
+    story_ref = strip_editorial_colons(story_ref, is_title=True)
     if len(story_ref) > 85:
         story_ref = " ".join(story_ref.split()[:10])
     story_ref_low = _lowercase_lead(story_ref) if story_ref else topic_name.lower()
@@ -914,7 +1024,7 @@ def generate_varied_procedural_draft(
     elif is_med_mode and not raw_source:
         outlet = default_source
     else:
-        outlet = raw_source
+        outlet = humanize_outlet_name(raw_source, fallback=default_source)
 
     facts = extract_source_facts(research_articles, is_hr=(not is_med_mode), topic_name=topic_name)
     focus_keyphrase = derive_unique_keyphrase(

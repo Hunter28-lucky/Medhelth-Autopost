@@ -445,17 +445,18 @@ class YoastSeoOptimizer:
         - Adjusts SEO title length to 45-60 chars with keyphrase front-loaded
         - Injects transition words to ensure >= 30% transition ratio
         - Splits long sentences (>20 words) and oversized paragraphs (>150 words)
-        - Inserts external links to sources
+        - Inserts clean transition phrases and splits long sentences/paragraphs
+        - Strictly enforces zero hyperlinks or raw URLs in the post body
         """
         from backend.services.generator_engine import clean_semantic_post_html
-        from backend.services.procedural_writer import strip_editorial_colons, _normalize_acronyms
+        from backend.services.procedural_writer import strip_editorial_colons, strip_links_and_urls, _normalize_acronyms
 
-        title = strip_editorial_colons(_normalize_acronyms(post_data.get("title", "")), is_title=True)
+        title = strip_editorial_colons(_normalize_acronyms(strip_links_and_urls(post_data.get("title", ""))), is_title=True)
         slug = post_data.get("slug", "")
         body_html = post_data.get("body_html", "")
-        meta_title = strip_editorial_colons(_normalize_acronyms(post_data.get("meta_title", title)), is_title=True)
-        meta_description = strip_editorial_colons(_normalize_acronyms(post_data.get("meta_description", "")), is_title=False)
-        excerpt = strip_editorial_colons(_normalize_acronyms(post_data.get("excerpt", "")), is_title=False)
+        meta_title = strip_editorial_colons(_normalize_acronyms(strip_links_and_urls(post_data.get("meta_title", title))), is_title=True)
+        meta_description = strip_editorial_colons(_normalize_acronyms(strip_links_and_urls(post_data.get("meta_description", ""))), is_title=False)
+        excerpt = strip_editorial_colons(_normalize_acronyms(strip_links_and_urls(post_data.get("excerpt", ""))), is_title=False)
         focus_keyphrase = _normalize_acronyms(
             post_data.get("focus_keyphrase") or self.derive_focus_keyphrase(title, post_data.get("tags", []))
         )
@@ -501,19 +502,18 @@ class YoastSeoOptimizer:
             new_h.append(new_strong)
             target_h.replace_with(new_h)
 
-        # 3. Fix Outbound Links (Embed hyperlinks to sources directly in body if missing)
-        existing_links = soup.find_all('a')
-        if not existing_links and sources:
-            paragraphs = soup.find_all('p')
-            if len(paragraphs) >= 2 and sources[0].get('url'):
-                if not any("additional reporting is published by" in p.get_text().lower() or "as documented in the published research" in p.get_text().lower() for p in paragraphs):
-                    src = sources[0]
-                    cite_tag = soup.new_tag("a", href=src['url'], target="_blank", rel="noopener noreferrer")
-                    cite_label = src.get('domain') or src.get('source_domain') or src.get('source') or 'cited industry source'
-                    cite_tag.string = str(cite_label).strip()
-                    paragraphs[1].append(" Additional reporting is published by ")
-                    paragraphs[1].append(cite_tag)
-                    paragraphs[1].append(".")
+        # 3. Strictly Enforce Zero Hyperlinks / URLs in Post Body (Never inject outbound <a> links)
+        _url_or_domain_re = re.compile(
+            r"^(?:https?://|www\.|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|edu|gov|io|co|uk|news|info|biz|ai|dev)(?:/.*)?)$",
+            re.I,
+        )
+        for a in list(soup.find_all('a')):
+            a_text = a.get_text().strip()
+            if not a_text or _url_or_domain_re.match(a_text):
+                a.decompose()
+            else:
+                a.unwrap()
+        soup.smooth()
 
         # 4. Enhance Sentence Length & Transitions (Guarantee <= 25% over 20 words and >= 30% transitions)
         trans_bank = ["Furthermore, ", "In addition, ", "Consequently, ", "Notably, ", "Specifically, ", "Importantly, ", "However, "]
